@@ -1,0 +1,197 @@
+namespace otorama.capture
+
+pub extern service PipeWire {
+    fn init(argc: u64, argv: u64) = "pw_init"
+    fn deinit() = "pw_deinit"
+    fn new_loop(props: u64) -> u64 = "pw_loop_new"
+    fn enter(main: u64) = "pw_loop_enter"
+    fn fd(main: u64) -> i32 = "pw_loop_get_fd"
+    fn iterate(main: u64, timeout: i32) -> i32 = "pw_loop_iterate"
+    fn leave(main: u64) = "pw_loop_leave"
+    fn destroy_loop(main: u64) = "pw_loop_destroy"
+    fn add_event(main: u64, callback: std.ffi.CFn<fn(u64, u64) -> ()>, data: u64) -> u64 = "pw_loop_add_event"
+    fn signal(main: u64, event: u64) -> i32 = "pw_loop_signal_event"
+    fn destroy_event(main: u64, event: u64) = "pw_loop_destroy_source"
+    fn context(main: u64, props: u64, size: u64) -> u64 = "pw_context_new"
+    fn destroy_context(context: u64) = "pw_context_destroy"
+    fn connect(context: u64, props: u64, size: u64) -> u64 = "pw_context_connect"
+    fn disconnect(core: u64) -> i32 = "pw_core_disconnect"
+    fn registry(core: u64, version: u32, size: u64) -> u64 = "pw_core_get_registry"
+    fn bind(registry: u64, id: u32, interface: std.ffi.CStr, version: u32, size: u64) -> u64 = "pw_registry_bind"
+    fn destroy_proxy(proxy: u64) = "pw_proxy_destroy"
+    fn on_core(core: u64, hook: std.ffi.MutPtr<Hook>, events: std.ffi.MutPtr<CoreEvents>, data: std.ffi.MutPtr<Graph>) -> i32 = "pw_core_add_listener"
+    fn on_registry(registry: u64, hook: std.ffi.MutPtr<Hook>, events: std.ffi.MutPtr<RegistryEvents>, data: std.ffi.MutPtr<Graph>) -> i32 = "pw_registry_add_listener"
+    fn on_metadata(proxy: u64, hook: std.ffi.MutPtr<Hook>, events: std.ffi.MutPtr<MetadataEvents>, data: std.ffi.MutPtr<Graph>) = "pw_proxy_add_object_listener"
+    fn on_stream(stream: u64, hook: std.ffi.MutPtr<Hook>, events: std.ffi.MutPtr<StreamEvents>, data: std.ffi.MutPtr<Writer>) = "pw_stream_add_listener"
+    fn properties(args: std.ffi.CStr) -> u64 = "pw_properties_new_string"
+    fn new_stream(core: u64, name: std.ffi.CStr, props: u64) -> u64 = "pw_stream_new"
+    fn start(stream: u64, direction: u32, target: u32, flags: u32, params: Params, count: u32) -> i32 = "pw_stream_connect"
+    fn activate(stream: u64, active: bool) -> i32 = "pw_stream_set_active"
+    fn node_id(stream: u64) -> u32 = "pw_stream_get_node_id"
+    fn state(stream: u64, error: u64) -> i32 = "pw_stream_get_state"
+    fn time(stream: u64, mut clock: Clock, size: u64) -> i32 = "pw_stream_get_time_n"
+    fn destroy_stream(stream: u64) = "pw_stream_destroy"
+    fn dequeue(stream: u64) -> Option<std.ffi.Ptr<Buffer>> = "pw_stream_dequeue_buffer"
+    fn queue(stream: u64, buffer: std.ffi.Ptr<Buffer>) -> i32 = "pw_stream_queue_buffer"
+
+    @c_symbol("otorama_capture_error")
+    fn on_error() -> std.ffi.CFn<fn(std.ffi.MutPtr<Graph>, u32, i32, i32, u64) -> ()>
+    @c_symbol("otorama_capture_global")
+    fn on_global() -> std.ffi.CFn<fn(std.ffi.MutPtr<Graph>, u32, u32, u64, u32, Option<std.ffi.Ptr<Dict>>) -> ()>
+    @c_symbol("otorama_capture_remove")
+    fn on_remove() -> std.ffi.CFn<fn(std.ffi.MutPtr<Graph>, u32) -> ()>
+    @c_symbol("otorama_capture_property")
+    fn on_property() -> std.ffi.CFn<fn(std.ffi.MutPtr<Graph>, u32, u64, u64, Option<std.ffi.Ptr<u8>>) -> i32>
+    @c_symbol("otorama_capture_process")
+    fn on_process() -> std.ffi.CFn<fn(std.ffi.MutPtr<Writer>) -> ()>
+    @c_symbol("otorama_capture_ready")
+    fn on_ready() -> std.ffi.CFn<fn(u64, u64) -> ()>
+
+    fn calloc(count: u64, stride: u64) -> u64 = "calloc"
+    fn free(block: u64) = "free"
+    fn compare(a: u64, b: std.ffi.CStr) -> i32 = "strcmp"
+    fn load(addr: std.ffi.MutPtr<u64>, order: i32) -> u64 = "__atomic_load_8"
+    fn exchange(addr: std.ffi.MutPtr<u64>, word: u64, order: i32) -> u64 = "__atomic_exchange_8"
+    fn swap(addr: std.ffi.MutPtr<u64>, @ptr mut expected: [u64], word: u64, weak: bool, success: i32, failure: i32) -> bool = "__atomic_compare_exchange_8"
+}
+
+@repr(C) @derive(Copy)
+priv struct Hook { link: [u64; 2], callbacks: [u64; 2], removed: u64, data: u64 }
+
+@repr(C) @derive(Copy)
+priv struct CoreEvents {
+    version: u32 = 1
+    info: u64 = 0
+    done: u64 = 0
+    ping: u64 = 0
+    error: std.ffi.CFn<fn(std.ffi.MutPtr<Graph>, u32, i32, i32, u64) -> ()>
+    remove_id: u64 = 0
+    bound_id: u64 = 0
+    add_mem: u64 = 0
+    remove_mem: u64 = 0
+    bound_props: u64 = 0
+}
+
+@repr(C) @derive(Copy)
+priv struct RegistryEvents {
+    version: u32 = 0
+    global: std.ffi.CFn<fn(std.ffi.MutPtr<Graph>, u32, u32, u64, u32, Option<std.ffi.Ptr<Dict>>) -> ()>
+    remove: std.ffi.CFn<fn(std.ffi.MutPtr<Graph>, u32) -> ()>
+}
+
+@repr(C) @derive(Copy)
+priv struct MetadataEvents {
+    version: u32 = 0
+    property: std.ffi.CFn<fn(std.ffi.MutPtr<Graph>, u32, u64, u64, Option<std.ffi.Ptr<u8>>) -> i32>
+}
+
+@repr(C) @derive(Copy)
+priv struct StreamEvents {
+    version: u32 = 2
+    destroy: u64 = 0
+    state_changed: u64 = 0
+    control_info: u64 = 0
+    io_changed: u64 = 0
+    param_changed: u64 = 0
+    add_buffer: u64 = 0
+    remove_buffer: u64 = 0
+    process: std.ffi.CFn<fn(std.ffi.MutPtr<Writer>) -> ()>
+    drained: u64 = 0
+    command: u64 = 0
+    trigger_done: u64 = 0
+}
+
+@repr(C) @derive(Copy)
+priv struct Item { key: u64, value: std.ffi.Ptr<u8> }
+
+@repr(C) @derive(Copy)
+priv struct Dict {
+    flags: u32
+    count: u32
+    items: std.ffi.Ptr<Item>
+}
+
+@repr(C) @derive(Copy)
+priv struct Property {
+    key: u32
+    flags: u32 = 0
+    size: u32 = 4
+    kind: u32
+    value: u32
+    padding: u32 = 0
+}
+
+@repr(C) @derive(Copy)
+priv struct Format {
+    size: u32 = 160
+    kind: u32 = 15
+    object_type: u32 = 0x40003
+    enum_format: u32 = 3
+    audio: Property = Property { key: 1, kind: 3, value: 1 }
+    raw: Property = Property { key: 2, kind: 3, value: 1 }
+    f32_le: Property = Property { key: 0x10001, kind: 3, value: 0x11b }
+    rate: Property = Property { key: 0x10003, kind: 4, value: 48000 }
+    channels: Property = Property { key: 0x10004, kind: 4, value: 2 }
+    position: u32 = 0x10005
+    flags: u32 = 0
+    array_size: u32 = 16
+    array_kind: u32 = 13
+    id_size: u32 = 4
+    id_kind: u32 = 3
+    front_left: u32 = 3
+    front_right: u32 = 4
+}
+
+@repr(C) @derive(Copy)
+priv struct Params { format: std.ffi.MutPtr<Format> }
+
+@repr(C) @derive(Copy)
+priv struct Clock {
+    now: i64 = 0
+    num: u32 = 0
+    denom: u32 = 0
+    ticks: u64 = 0
+    delay: i64 = 0
+    queued: u64 = 0
+    buffered: u64 = 0
+    queued_buffers: u32 = 0
+    avail_buffers: u32 = 0
+    size: u64 = 0
+}
+
+@repr(C) @derive(Copy)
+priv struct Buffer {
+    spa: std.ffi.Ptr<SpaBuffer>
+    data: u64
+    size: u64
+    requested: u64
+    time: u64
+}
+
+@repr(C) @derive(Copy)
+priv struct SpaBuffer {
+    meta_count: u32
+    plane_count: u32
+    metas: std.ffi.Ptr<Meta>
+    planes: std.ffi.Ptr<Plane>
+}
+
+@repr(C) @derive(Copy)
+priv struct Meta { kind: u32, size: u32, flags: std.ffi.Ptr<u32> }
+
+@repr(C) @derive(Copy)
+priv struct Plane {
+    memory_type: u32
+    flags: u32
+    fd: i64
+    map_offset: u32
+    capacity: u32
+    samples: std.ffi.Ptr<Stereo>
+    chunk: std.ffi.Ptr<Chunk>
+}
+
+@repr(C) @derive(Copy)
+priv struct Chunk { offset: u32, size: u32, stride: i32, flags: u32 }
+
+@repr(C) @derive(Copy)
+priv struct Stereo { left: f32, right: f32 }

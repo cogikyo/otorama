@@ -1,0 +1,520 @@
+namespace otorama.capture
+
+@derive(Copy, Show)
+pub enum Error {
+    Allocation, Loop, Server, Registry, Metadata, GraphLimit, Route, Properties,
+    Stream, Start(i32), Activate(i32), Iterate(i32), Disconnected(i32), Queue(i32)
+}
+
+@repr(C) @derive(Copy)
+pub struct Batch {
+    pub end_ns: u64 = 0
+    pub reset: bool = false
+    pub lost: u64 = 0
+}
+
+priv const FRAMES: u64 = 8192
+priv const WRITING: u64 = 2
+priv const ACQUIRE: i32 = 2
+priv const RELEASE: i32 = 3
+priv const ACQ_REL: i32 = 4
+
+@repr(C) @derive(Copy)
+priv struct Ring {
+    frames: u64 = 0
+    batch: Batch = Batch {}
+    error: i32 = 0
+}
+
+priv fn Ring.gap(mut r: Ring, missing: u64) {
+    r.batch = Batch { reset: true, lost: r.batch.lost + r.frames + missing }
+    r.frames = 0
+}
+
+@repr(C) @derive(Copy)
+priv struct Writer {
+    stream: u64
+    main: u64
+    ready: u64
+    active: std.ffi.MutPtr<u64>
+    rings: std.ffi.MutPtr<Ring>
+    samples: std.ffi.MutPtr<Stereo>
+    clock: Clock = Clock {}
+    previous: u64 = 0
+}
+
+priv fn Writer.stamp(mut w: Writer, mut ring: Ring, end_ns: u64, count: u64) needs { PipeWire } {
+    let now = Clock {}
+    let timed = PipeWire.time(w.stream, mut now, std.mem.size_of<Clock>()) == 0
+    if w.previous == 0 || !timed || now.denom != w.clock.denom || now.num != w.clock.num {
+        ring.gap(0)
+    } else {
+        let step = now.ticks.saturating_sub(w.clock.ticks)
+        if now.num == 1 && now.denom == 48000 && step != w.previous {
+            ring.gap(step.saturating_sub(w.previous))
+        } else if now.now <= w.clock.now || now.now - w.clock.now > (w.previous * 1000000000 / 48000 + 2000000).to_i64() {
+            ring.gap(0)
+        }
+    }
+    w.previous = count
+    w.clock = now
+    ring.batch.end_ns = end_ns
+}
+
+priv fn header_flags(b: SpaBuffer) -> u32 needs { std.Unsafe } {
+    if !b.metas.is_null() {
+        for i in 0..b.meta_count.to_u64() {
+            let meta = b.metas.read_at(i)
+            if meta.kind == 1 && meta.size >= 4 && !meta.flags.is_null() { return meta.flags.read() }
+        }
+    }
+    0
+}
+
+priv fn Writer.append(mut w: Writer, mut ring: Ring, bank: u64, buffer: Buffer) needs { PipeWire, std.Unsafe } {
+    if buffer.spa.is_null() { ring.gap(0); return }
+    let spa = buffer.spa.read()
+    if spa.plane_count != 1 || spa.planes.is_null() { ring.gap(0); return }
+    let plane = spa.planes.read()
+    if plane.chunk.is_null() { ring.gap(0); return }
+    let chunk = plane.chunk.read()
+    let count = chunk.size.to_u64() / 8
+    let header = header_flags(spa)
+    if header & 1 != 0 { ring.gap(0) }
+    if count == 0 || chunk.size % 8 != 0 || plane.capacity < chunk.size || plane.capacity % 8 != 0 ||
+       chunk.flags & 1 != 0 || header & 2 != 0 || (chunk.stride != 0 && chunk.stride != 8) {
+        ring.gap(count)
+        w.previous = 0
+        return
+    }
+    let silence = chunk.flags & 2 != 0 || header & 16 != 0
+    let offset = chunk.offset % plane.capacity
+    if !silence && (plane.samples.is_null() || offset % 8 != 0) {
+        ring.gap(count)
+        w.previous = 0
+        return
+    }
+    w.stamp(mut ring, buffer.time, count)
+    let capacity = plane.capacity.to_u64() / 8
+    let skip = count.saturating_sub(FRAMES)
+    let pos = (offset.to_u64() / 8 + skip) % capacity
+    for i in skip..count {
+        let pair = if silence { Stereo { left: 0.0, right: 0.0 } } else { plane.samples.read_at(pos) }
+        w.samples.write_at(bank * FRAMES + (ring.frames + i) % FRAMES, pair)
+        pos += 1
+        if pos == capacity { pos = 0 }
+    }
+    ring.frames += count
+}
+
+@c_fn("otorama_capture_process")
+pub fn process(data: std.ffi.MutPtr<Writer>) {
+    provide { PipeWire, std.Unsafe } {
+        let w = data.read()
+        let .Some(buffer) = PipeWire.dequeue(w.stream) else { return }
+        let bank = PipeWire.exchange(w.active, WRITING, ACQ_REL)
+        let ring = w.rings.read_at(bank)
+        w.append(mut ring, bank, buffer.read())
+        let result = PipeWire.queue(w.stream, buffer)
+        if result < 0 { ring.error = result }
+        data.write(w)
+        w.rings.write_at(bank, ring)
+        let _ = PipeWire.exchange(w.active, bank, RELEASE)
+        let _ = PipeWire.signal(w.main, w.ready)
+    }
+}
+
+@c_fn("otorama_capture_ready")
+pub fn ready(_data: u64, _count: u64) {}
+
+priv const MAX_SINKS: u64 = 128
+
+@repr(C) @derive(Copy)
+priv struct Sink {
+    id: u32 = 0
+    serial: u64 = 0
+    name: [u8; 512] = [0; 512]
+    length: u64 = 0
+}
+
+@repr(C) @derive(Copy)
+priv struct DefaultSink {
+    json: [u8; 4096] = [0; 4096]
+    length: u64 = 0
+}
+
+@repr(C) @derive(Copy)
+priv struct Graph {
+    sinks: std.ffi.MutPtr<Sink>
+    count: u64 = 0
+    metadata: u32 = 0
+    rebind: bool = false
+    default_sink: std.ffi.MutPtr<DefaultSink>
+    changed: bool = false
+    stream: u64 = 0
+    sink_id: u32 = 0
+    links: [u32; 64] = [0; 64]
+    linked: u64 = 0
+    wrong_route: bool = false
+    full: bool = false
+    error: i32 = 0
+}
+
+priv fn copy_string(src: std.ffi.Ptr<u8>, mut dst: [u8]) -> u64 needs { std.Unsafe } {
+    if src.is_null() { return 0 }
+    for i in 0..dst.len() {
+        let c = src.read_at(i)
+        if c == 0 { return i }
+        dst[i] = c
+    }
+    0
+}
+
+priv fn lookup(d: Dict, key: std.ffi.CStr) -> std.ffi.Ptr<u8> needs { PipeWire, std.Unsafe } {
+    for i in 0..d.count.to_u64() {
+        let item = d.items.read_at(i)
+        if PipeWire.compare(item.key, key) == 0 { return item.value }
+    }
+    std.ffi.Ptr.null()
+}
+
+priv fn matches(d: Dict, key: std.ffi.CStr, value: std.ffi.CStr) -> bool needs { PipeWire, std.Unsafe } {
+    let ptr = lookup(d, key)
+    !ptr.is_null() && PipeWire.compare(ptr.raw(), value) == 0
+}
+
+priv fn number(d: Dict, key: std.ffi.CStr) -> u64 needs { PipeWire, std.Unsafe } {
+    let ptr = lookup(d, key)
+    if ptr.is_null() { return 0 }
+    let total: u64 = 0
+    for i in 0..21 {
+        let byte = ptr.read_at(i)
+        if byte == 0 { return total }
+        if byte < '0' || byte > '9' { return 0 }
+        let digit = (byte - '0').to_u64()
+        if total > (std.u64.MAX - digit) / 10 { return 0 }
+        total = total * 10 + digit
+    }
+    0
+}
+
+@c_fn("otorama_capture_error")
+pub fn core_error(data: std.ffi.MutPtr<Graph>, id: u32, _seq: i32, code: i32, _message: u64) {
+    provide { std.Unsafe } {
+        if id == 0 || code == -32 {
+            let graph = data.read()
+            graph.error = code
+            data.write(graph)
+        }
+    }
+}
+
+@c_fn("otorama_capture_global")
+pub fn global(data: std.ffi.MutPtr<Graph>, id: u32, _permissions: u32, interface: u64, _version: u32, props: Option<std.ffi.Ptr<Dict>>) {
+    provide { PipeWire, std.Unsafe } {
+        let .Some(dict) = props else { return }
+        let d = dict.read()
+        let g = data.read()
+        if PipeWire.compare(interface, c"PipeWire:Interface:Node") == 0 && matches(d, c"media.class", c"Audio/Sink") {
+            if g.count == MAX_SINKS {
+                g.full = true
+            } else {
+                let sink = Sink { id, serial: number(d, c"object.serial") }
+                sink.length = copy_string(lookup(d, c"node.name"), mut sink.name)
+                if sink.length == 0 || sink.serial == 0 { return }
+                g.sinks.write_at(g.count, sink)
+                g.count += 1
+                g.changed = true
+            }
+        } else if PipeWire.compare(interface, c"PipeWire:Interface:Metadata") == 0 && matches(d, c"metadata.name", c"default") {
+            g.metadata = id
+            g.rebind = true
+        } else if g.stream != 0 && PipeWire.compare(interface, c"PipeWire:Interface:Link") == 0 &&
+                  number(d, c"link.input.node") == PipeWire.node_id(g.stream).to_u64() {
+            if number(d, c"link.output.node") != g.sink_id.to_u64() {
+                g.wrong_route = true
+            } else if g.linked == g.links.len() {
+                g.full = true
+            } else {
+                g.links[g.linked] = id
+                g.linked += 1
+            }
+        } else { return }
+        data.write(g)
+    }
+}
+
+@c_fn("otorama_capture_remove")
+pub fn remove(data: std.ffi.MutPtr<Graph>, id: u32) {
+    provide { std.Unsafe } {
+        let g = data.read()
+        if id == g.metadata {
+            g.metadata = 0
+            g.rebind = true
+        }
+        for i in 0..g.count {
+            if g.sinks.read_at(i).id == id {
+                g.count -= 1
+                g.sinks.write_at(i, g.sinks.read_at(g.count))
+                g.changed = true
+                break
+            }
+        }
+        for i in 0..g.linked {
+            if g.links[i] == id {
+                g.linked -= 1
+                g.links[i] = g.links[g.linked]
+                break
+            }
+        }
+        data.write(g)
+    }
+}
+
+@c_fn("otorama_capture_property")
+pub fn property(data: std.ffi.MutPtr<Graph>, subject: u32, key: u64, _kind: u64, value: Option<std.ffi.Ptr<u8>>) -> i32 {
+    provide { PipeWire, std.Unsafe } {
+        if subject == 0 && (key == 0 || PipeWire.compare(key, c"default.audio.sink") == 0) {
+            let g = data.read()
+            let sink = DefaultSink {}
+            if value is .Some(text) && key != 0 { sink.length = copy_string(text, mut sink.json) }
+            g.default_sink.write(sink)
+            g.changed = true
+            data.write(g)
+        }
+        0
+    }
+}
+
+pub linear struct Monitor {
+    priv target: str
+    priv name: str = ""
+    priv serial: u64 = 0
+    priv poll_fd: i32
+    priv main: u64
+    priv ready: u64
+    priv context: u64
+    priv core: u64
+    priv registry: u64
+    priv metadata: u64 = 0
+    priv graph: std.ffi.MutPtr<Graph>
+    priv hooks: std.ffi.MutPtr<Hook>
+    priv meta_events: std.ffi.MutPtr<MetadataEvents>
+    priv stream_events: std.ffi.MutPtr<StreamEvents>
+    priv format: std.ffi.MutPtr<Format>
+    priv writer: std.ffi.MutPtr<Writer>
+    priv active: std.ffi.MutPtr<u64>
+    priv rings: std.ffi.MutPtr<Ring>
+    priv samples: std.ffi.MutPtr<Stereo>
+    priv memory: Vec<u64>
+}
+
+priv fn allocate<T>(mut memory: Vec<u64>, count: u64) -> std.ffi.MutPtr<T> needs { PipeWire, std.Unsafe } fails { Error } {
+    let addr = PipeWire.calloc(count, std.mem.size_of<T>())
+    if addr == 0 { fail .Allocation }
+    memory.push(addr)
+    std.ffi.MutPtr.from_raw(addr)
+}
+
+priv fn release(memory: Vec<u64>) needs { PipeWire } {
+    for addr in memory { PipeWire.free(addr) }
+}
+
+pub fn open(target: str) -> Monitor needs { PipeWire, std.Unsafe } fails { Error } {
+    let memory: Vec<u64> = []
+    errdefer release(memory)
+    let graph = allocate<Graph>(mut memory, 1)?
+    graph.write(Graph {
+        sinks: allocate<Sink>(mut memory, MAX_SINKS)?
+        default_sink: allocate<DefaultSink>(mut memory, 1)?
+    })
+    let hooks = allocate<Hook>(mut memory, 4)?
+    let core_events = allocate<CoreEvents>(mut memory, 1)?
+    core_events.write(CoreEvents { error: PipeWire.on_error() })
+    let registry_events = allocate<RegistryEvents>(mut memory, 1)?
+    registry_events.write(RegistryEvents { global: PipeWire.on_global(), remove: PipeWire.on_remove() })
+    let meta_events = allocate<MetadataEvents>(mut memory, 1)?
+    meta_events.write(MetadataEvents { property: PipeWire.on_property() })
+    let stream_events = allocate<StreamEvents>(mut memory, 1)?
+    stream_events.write(StreamEvents { process: PipeWire.on_process() })
+    let format = allocate<Format>(mut memory, 1)?
+    format.write(Format {})
+    let writer = allocate<Writer>(mut memory, 1)?
+    let active = allocate<u64>(mut memory, 1)?
+    let rings = allocate<Ring>(mut memory, 2)?
+    let samples = allocate<Stereo>(mut memory, 2 * FRAMES)?
+
+    PipeWire.init(0, 0)
+    errdefer PipeWire.deinit()
+    let main = PipeWire.new_loop(0)
+    if main == 0 { fail .Loop }
+    errdefer PipeWire.destroy_loop(main)
+    PipeWire.enter(main)
+    errdefer PipeWire.leave(main)
+    let poll_fd = PipeWire.fd(main)
+    if poll_fd < 0 { fail .Loop }
+    let ready = PipeWire.add_event(main, PipeWire.on_ready(), 0)
+    if ready == 0 { fail .Loop }
+    errdefer PipeWire.destroy_event(main, ready)
+    let context = PipeWire.context(main, 0, 0)
+    if context == 0 { fail .Server }
+    errdefer PipeWire.destroy_context(context)
+    let core = PipeWire.connect(context, 0, 0)
+    if core == 0 { fail .Server }
+    errdefer { let _ = PipeWire.disconnect(core) }
+    if PipeWire.on_core(core, hooks, core_events, graph) < 0 { fail .Server }
+    let registry = PipeWire.registry(core, 3, 0)
+    if registry == 0 { fail .Registry }
+    errdefer PipeWire.destroy_proxy(registry)
+    if PipeWire.on_registry(registry, hooks.add(1), registry_events, graph) < 0 { fail .Registry }
+    Monitor {
+        target: target.clone(), poll_fd, main, ready, context, core, registry
+        graph, hooks, meta_events, stream_events, format, writer, active, rings, samples, memory
+    }
+}
+
+pub fn Monitor.fd(m: Monitor) -> i32 { m.poll_fd }
+
+pub fn Monitor.sink(m: Monitor) -> view str { m.name }
+
+priv fn Monitor.bind(mut m: Monitor, mut g: Graph) needs { PipeWire, std.Unsafe } fails { Error } {
+    g.rebind = false
+    if !m.target.is_empty() { return }
+    if m.metadata != 0 { PipeWire.destroy_proxy(m.metadata) }
+    m.metadata = 0
+    g.default_sink.write(DefaultSink {})
+    g.changed = true
+    if g.metadata != 0 {
+        m.metadata = PipeWire.bind(m.registry, g.metadata, c"PipeWire:Interface:Metadata", 3, 0)
+        if m.metadata == 0 { fail .Metadata }
+        PipeWire.on_metadata(m.metadata, m.hooks.add(2), m.meta_events, m.graph)
+    }
+}
+
+priv fn Graph.find(g: Graph, target: str) -> Sink needs { std.Unsafe } {
+    if target.is_empty() {
+        let value = g.default_sink.read()
+        if value.length == 0 { return Sink {} }
+        let json = std.json.Cursor.new(value.json[..value.length])
+        let name = json.str_or("name", "") ?? ""
+        if name.is_empty() { return Sink {} }
+        return g.find(name)
+    }
+    for i in 0..g.count {
+        let sink = g.sinks.read_at(i)
+        if std.bytes.eq(sink.name[..sink.length], target) { return sink }
+    }
+    Sink {}
+}
+
+priv fn Monitor.start(mut m: Monitor, mut g: Graph, sink: Sink) needs { PipeWire, std.Unsafe } fails { Error } {
+    let props = provide { std.mem.Arena } {
+        let args = "media.type=Audio media.category=Capture media.role=Music node.name=otorama stream.capture.sink=true stream.monitor=true node.passive=true node.dont-fallback=true node.dont-move=true node.linger=true target.object=${sink.serial}"
+        let text = std.ffi.CStr.from_str(args) catch { std.Malformed { .. } => fail .Properties }
+        PipeWire.properties(text)
+    }
+    if props == 0 { fail .Properties }
+    let stream = PipeWire.new_stream(m.core, c"otorama", props)
+    if stream == 0 { fail .Stream }
+    errdefer PipeWire.destroy_stream(stream)
+    m.writer.write(Writer {
+        stream, main: m.main, ready: m.ready, active: m.active, rings: m.rings, samples: m.samples
+    })
+    PipeWire.on_stream(stream, m.hooks.add(3), m.stream_events, m.writer)
+    let autoconnect: u32 = 1
+    let inactive: u32 = 2
+    let map_buffers: u32 = 4
+    let rt_process: u32 = 16
+    let dont_reconnect: u32 = 128
+    let flags = autoconnect | inactive | map_buffers | rt_process | dont_reconnect
+    let result = PipeWire.start(stream, 0, std.u32.MAX, flags, Params { format: m.format }, 1)
+    if result < 0 { fail .Start(result) }
+    g.stream = stream
+    g.sink_id = sink.id
+    m.serial = sink.serial
+}
+
+priv fn Monitor.stop(mut m: Monitor, mut g: Graph) -> Batch needs { PipeWire, std.Unsafe } {
+    PipeWire.destroy_stream(g.stream)
+    g.stream = 0
+    g.sink_id = 0
+    g.linked = 0
+    m.name = ""
+    m.serial = 0
+    let bank = PipeWire.load(m.active, ACQUIRE)
+    let ring = m.rings.read_at(bank)
+    m.rings.write_at(bank, Ring {})
+    Batch { reset: true, lost: ring.batch.lost + ring.frames }
+}
+
+priv fn Monitor.read(mut m: Monitor, mut pcm: Vec<f32>) -> Batch needs { PipeWire, std.Unsafe } fails { Error } {
+    let bank = PipeWire.load(m.active, ACQUIRE)
+    if bank == WRITING { return Batch {} }
+    let expected: [u64; 1] = [bank]
+    if !PipeWire.swap(m.active, mut expected, 1 - bank, false, ACQ_REL, ACQUIRE) { return Batch {} }
+    let ring = m.rings.read_at(bank)
+    m.rings.write_at(bank, Ring {})
+    if ring.error < 0 { fail .Queue(ring.error) }
+    let skip = ring.frames.saturating_sub(FRAMES)
+    let batch = ring.batch
+    if skip > 0 {
+        batch.lost += skip
+        batch.reset = true
+    }
+    pcm.reserve(2 * (ring.frames - skip))
+    for i in skip..ring.frames {
+        let pair = m.samples.read_at(bank * FRAMES + i % FRAMES)
+        pcm.push(if pair.left.is_finite() { pair.left } else { 0.0 })
+        pcm.push(if pair.right.is_finite() { pair.right } else { 0.0 })
+    }
+    batch
+}
+
+pub fn Monitor.drain(mut m: Monitor, mut pcm: Vec<f32>) -> Batch needs { PipeWire, std.Unsafe } fails { Error } {
+    pcm.clear()
+    let result = PipeWire.iterate(m.main, 0)
+    if result < 0 && result != -4 { fail .Iterate(result) }
+    let g = m.graph.read()
+    if g.error != 0 { fail .Disconnected(g.error) }
+    if g.full { fail .GraphLimit }
+    if g.wrong_route { fail .Route }
+    let batch = Batch {}
+    if g.rebind { m.bind(mut g)? }
+    if g.changed || (g.linked == 0 && !m.name.is_empty()) {
+        g.changed = false
+        let sink = g.find(m.target)
+        if g.stream != 0 && (sink.serial != m.serial || (g.linked == 0 && !m.name.is_empty())) {
+            batch = m.stop(mut g)
+            m.graph.write(g)
+        }
+        if g.stream == 0 && sink.serial != 0 { m.start(mut g, sink)? }
+    }
+    m.graph.write(g)
+    if g.stream == 0 { return batch }
+    if PipeWire.state(g.stream, 0) <= 0 { fail .Stream }
+    if m.name.is_empty() {
+        if g.linked == 0 { return batch }
+        let sink = g.find(m.target)
+        if sink.serial != m.serial { fail .Route }
+        let status = PipeWire.activate(g.stream, true)
+        if status < 0 { fail .Activate(status) }
+        m.name = std.text.from_utf8_slice(sink.name[..sink.length]) catch { std.Malformed { .. } => fail .Route }
+        return Batch { reset: true }
+    }
+    m.read(mut pcm)?
+}
+
+pub fn Monitor.close(move m: Monitor) needs { PipeWire, std.Unsafe } {
+    let Monitor { main, context, core, registry, metadata, graph, ready, memory, .. } = move m
+    let stream = graph.read().stream
+    if stream != 0 { PipeWire.destroy_stream(stream) }
+    if metadata != 0 { PipeWire.destroy_proxy(metadata) }
+    PipeWire.destroy_proxy(registry)
+    let _ = PipeWire.disconnect(core)
+    PipeWire.destroy_context(context)
+    PipeWire.destroy_event(main, ready)
+    PipeWire.leave(main)
+    PipeWire.destroy_loop(main)
+    PipeWire.deinit()
+    release(memory)
+}
