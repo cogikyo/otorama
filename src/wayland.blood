@@ -1,0 +1,569 @@
+namespace otorama
+
+priv struct DisplayError { reason: str }
+
+priv extern service Wl {
+    fn compare(a: u64, b: std.ffi.CStr) -> i32 = "strcmp"
+    fn duplicate(a: u64) -> Option<std.ffi.CStr> = "strdup"
+    fn symbol(handle: u64, name: std.ffi.CStr) -> u64 = "dlsym"
+    fn calloc(count: u64, stride: u64) -> u64 = "calloc"
+    fn free(block: u64) = "free"
+    fn connect(name: u64) -> u64 = "wl_display_connect"
+    fn disconnect(display: u64) = "wl_display_disconnect"
+    fn fd(display: u64) -> i32 = "wl_display_get_fd"
+    fn roundtrip(display: u64) -> i32 = "wl_display_roundtrip"
+    fn pending(display: u64) -> i32 = "wl_display_dispatch_pending"
+    fn prepare(display: u64) -> i32 = "wl_display_prepare_read"
+    fn cancel(display: u64) = "wl_display_cancel_read"
+    fn read(display: u64) -> i32 = "wl_display_read_events"
+    fn flush(display: u64) -> i32 fails { std.os.Errno } = "wl_display_flush"
+    fn version(proxy: u64) -> u32 = "wl_proxy_get_version"
+    fn destroy(proxy: u64) = "wl_proxy_destroy"
+    fn marshal(proxy: u64, opcode: u32, interface: u64, version: u32, flags: u32, @ptr mut args: [u64]) -> u64 = "wl_proxy_marshal_array_flags"
+    @c_symbol("otorama_registry")
+    fn registry() -> std.ffi.CFn<fn(u64, u64, u32, u64, u64) -> i32>
+    @c_symbol("otorama_output")
+    fn output() -> std.ffi.CFn<fn(u64, u64, u32, u64, u64) -> i32>
+    @c_symbol("otorama_surface")
+    fn surface() -> std.ffi.CFn<fn(u64, u64, u32, u64, u64) -> i32>
+    fn listen(proxy: u64, callback: std.ffi.CFn<fn(u64, u64, u32, u64, u64) -> i32>, state: u64, data: u64) -> i32 = "wl_proxy_add_dispatcher"
+    fn window(surface: u64, width: i32, height: i32) -> u64 = "wl_egl_window_create"
+    fn resize(window: u64, width: i32, height: i32, dx: i32, dy: i32) = "wl_egl_window_resize"
+    fn destroy_window(window: u64) = "wl_egl_window_destroy"
+}
+
+@repr(C) @derive(Copy)
+priv struct Message {
+    name: u64
+    signature: u64
+    types: u64
+}
+
+@repr(C) @derive(Copy)
+priv struct Interface {
+    name: u64
+    version: i32 = 1
+    method_count: i32
+    methods: u64
+    event_count: i32 = 0
+    events: u64 = 0
+}
+
+priv fn message(name: std.ffi.CStr, signature: std.ffi.CStr, types: u64) -> Message {
+    Message { name: name.as_ptr(), signature: signature.as_ptr(), types }
+}
+
+priv fn core(name: std.ffi.CStr) -> u64 needs { Wl } fails { DisplayError } {
+    let addr = Wl.symbol(0, name)
+    if addr == 0 { fail DisplayError { reason: "libwayland-client interface lookup failed" } }
+    addr
+}
+
+priv fn allocate<T>(count: u64) -> std.ffi.MutPtr<T> needs { Wl, std.Unsafe } fails { DisplayError } {
+    let block = Wl.calloc(count, std.mem.size_of<T>())
+    if block == 0 { fail DisplayError { reason: "calloc failed" } }
+    std.ffi.MutPtr.from_raw<T>(block)
+}
+
+priv fn protocols(
+    interfaces: std.ffi.MutPtr<Interface>,
+    messages: std.ffi.MutPtr<Message>,
+    types: std.ffi.MutPtr<u64>,
+) needs { Wl, std.Unsafe } fails { DisplayError } {
+    types.write_at(0, interfaces.add(1).raw())
+    types.write_at(1, core(c"wl_surface_interface")?)
+    types.write_at(2, core(c"wl_output_interface")?)
+    let plain = types.add(5).raw()
+    messages.write_at(0, message(c"get_layer_surface", c"no?ous", types.raw()))
+    messages.write_at(1, message(c"set_size", c"uu", plain))
+    messages.write_at(2, message(c"set_anchor", c"u", plain))
+    messages.write_at(3, message(c"set_exclusive_zone", c"i", plain))
+    messages.write_at(4, message(c"set_margin", c"iiii", plain))
+    messages.write_at(5, message(c"set_keyboard_interactivity", c"u", plain))
+    messages.write_at(6, message(c"get_popup", c"o", plain))
+    messages.write_at(7, message(c"ack_configure", c"u", plain))
+    messages.write_at(8, message(c"destroy", c"", plain))
+    messages.write_at(9, message(c"configure", c"uuu", plain))
+    messages.write_at(10, message(c"closed", c"", plain))
+    interfaces.write_at(0, Interface {
+        name: c"zwlr_layer_shell_v1".as_ptr()
+        method_count: 1, methods: messages.raw()
+    })
+    interfaces.write_at(1, Interface {
+        name: c"zwlr_layer_surface_v1".as_ptr()
+        method_count: 8, methods: messages.add(1).raw()
+        event_count: 2, events: messages.add(9).raw()
+    })
+    types.write_at(9, interfaces.add(3).raw())
+    types.write_at(10, types.read_at(2))
+    messages.write_at(11, message(c"destroy", c"", plain))
+    messages.write_at(12, message(c"get_xdg_output", c"no", types.add(9).raw()))
+    messages.write_at(13, message(c"destroy", c"", plain))
+    messages.write_at(14, message(c"logical_position", c"ii", plain))
+    messages.write_at(15, message(c"logical_size", c"ii", plain))
+    messages.write_at(16, message(c"done", c"", plain))
+    messages.write_at(17, message(c"name", c"2s", plain))
+    messages.write_at(18, message(c"description", c"2s", plain))
+    interfaces.write_at(2, Interface {
+        name: c"zxdg_output_manager_v1".as_ptr(), version: 3
+        method_count: 2, methods: messages.add(11).raw()
+    })
+    interfaces.write_at(3, Interface {
+        name: c"zxdg_output_v1".as_ptr(), version: 3
+        method_count: 1, methods: messages.add(13).raw()
+        event_count: 5, events: messages.add(14).raw()
+    })
+    types.write_at(11, interfaces.add(5).raw())
+    types.write_at(12, types.read_at(1))
+    messages.write_at(19, message(c"destroy", c"", plain))
+    messages.write_at(20, message(c"get_viewport", c"no", types.add(11).raw()))
+    messages.write_at(21, message(c"destroy", c"", plain))
+    messages.write_at(22, message(c"set_source", c"ffff", plain))
+    messages.write_at(23, message(c"set_destination", c"ii", plain))
+    interfaces.write_at(4, Interface {
+        name: c"wp_viewporter".as_ptr()
+        method_count: 2, methods: messages.add(19).raw()
+    })
+    interfaces.write_at(5, Interface {
+        name: c"wp_viewport".as_ptr()
+        method_count: 3, methods: messages.add(21).raw()
+    })
+}
+
+priv fn uint(args: std.ffi.Ptr<u64>, index: u64) -> u32 needs { std.Unsafe } {
+    std.ffi.Ptr.from_raw<u32>(args.add(index).raw()).read()
+}
+
+priv fn construct(proxy: u64, opcode: u32, interface: u64, version: u32, words: [u64; 5]) -> u64 needs { Wl } fails { DisplayError } {
+    let args = words
+    let object = Wl.marshal(proxy, opcode, interface, version, 0, mut args)
+    if object == 0 { fail DisplayError { reason: "Wayland constructor $opcode failed" } }
+    object
+}
+
+priv fn bind(registry: u64, id: u32, interface: u64, version: u32) -> u64 needs { Wl, std.Unsafe } fails { DisplayError } {
+    let desc = std.ffi.Ptr.from_raw<Interface>(interface).read()
+    construct(registry, 0, interface, version, [id.to_u64(), desc.name, version.to_u64(), 0, 0])?
+}
+
+priv fn send(proxy: u64, opcode: u32, first: u64, second: u64) needs { Wl } {
+    let words = [first, second]
+    let _ = Wl.marshal(proxy, opcode, 0, Wl.version(proxy), 0, mut words)
+}
+
+priv fn destroy(proxy: u64, opcode: u32) needs { Wl } {
+    let words: [u64; 1] = [0]
+    let _ = Wl.marshal(proxy, opcode, 0, Wl.version(proxy), 1, mut words)
+}
+
+@derive(Copy)
+priv struct Registry {
+    compositor: u32 = 0
+    version: u32 = 0
+    shell: u32 = 0
+    xdg_manager: u32 = 0
+    xdg_version: u32 = 0
+    viewporter: u32 = 0
+    outputs: u64 = 0
+    failed: bool = false
+}
+
+@derive(Copy, Eq)
+priv struct Mode {
+    width: i32 = 0
+    height: i32 = 0
+    logical_width: i32 = 0
+    logical_height: i32 = 0
+    rotated: bool = false
+    scale: i32 = 1
+    refresh: u32 = 0
+}
+
+@derive(Copy)
+priv struct Output {
+    id: u32
+    version: u32
+    next: u64
+    proxy: u64 = 0
+    xdg: u64 = 0
+    removed: bool = false
+    name: Option<std.ffi.CStr> = .None
+    pending: Mode = Mode {}
+    current: Mode = Mode {}
+    changed: bool = false
+}
+
+@c_fn("otorama_registry")
+pub fn registry_event(state: u64, _target: u64, opcode: u32, _message: u64, arguments: u64) -> i32 {
+    provide { std.Unsafe, Wl } {
+        let registry = std.ffi.MutPtr.from_raw<Registry>(state)
+        let args = std.ffi.Ptr.from_raw<u64>(arguments)
+        let id = uint(args, 0)
+        let r = registry.read()
+        if opcode == 0 {
+            let name = args.read_at(1)
+            let version = uint(args, 2)
+            if Wl.compare(name, c"wl_compositor") == 0 {
+                r.compositor = id
+                r.version = version
+            } else if Wl.compare(name, c"zwlr_layer_shell_v1") == 0 {
+                r.shell = id
+            } else if Wl.compare(name, c"zxdg_output_manager_v1") == 0 {
+                r.xdg_manager = id
+                r.xdg_version = std.num.min(version, 3)
+            } else if Wl.compare(name, c"wp_viewporter") == 0 {
+                r.viewporter = id
+            } else if Wl.compare(name, c"wl_output") == 0 {
+                let node = Wl.calloc(1, std.mem.size_of<Output>())
+                if node == 0 {
+                    r.failed = true
+                } else {
+                    std.ffi.MutPtr.from_raw<Output>(node).write(Output { id, version, next: r.outputs })
+                    r.outputs = node
+                }
+            }
+        } else {
+            let node = r.outputs
+            while node != 0 {
+                let ptr = std.ffi.MutPtr.from_raw<Output>(node)
+                let o = ptr.read()
+                if o.id == id {
+                    ptr.write(Output { removed: true, ..o })
+                    break
+                }
+                node = o.next
+            }
+        }
+        registry.write(r)
+        0
+    }
+}
+
+@c_fn("otorama_output")
+pub fn output_event(state: u64, target: u64, opcode: u32, _message: u64, arguments: u64) -> i32 {
+    provide { std.Unsafe, Wl } {
+        let ptr = std.ffi.MutPtr.from_raw<Output>(state)
+        let args = std.ffi.Ptr.from_raw<u64>(arguments)
+        let o = ptr.read()
+        if target == o.xdg {
+            if opcode == 1 {
+                o.pending.logical_width = uint(args, 0).to_i32()
+                o.pending.logical_height = uint(args, 1).to_i32()
+            } else if opcode == 3 && o.version < 4 {
+                o.name = Wl.duplicate(args.read())
+            }
+        } else if opcode == 0 {
+            o.pending.rotated = uint(args, 7) % 2 == 1
+        } else if opcode == 1 && uint(args, 0) & 1 != 0 {
+            o.pending.width = uint(args, 1).to_i32()
+            o.pending.height = uint(args, 2).to_i32()
+            o.pending.refresh = uint(args, 3)
+        } else if opcode == 3 {
+            o.pending.scale = uint(args, 0).to_i32()
+        } else if opcode == 4 {
+            if o.name is .Some(old) { Wl.free(old.as_ptr()) }
+            o.name = Wl.duplicate(args.read())
+        }
+        if opcode == 2 || o.version == 1 {
+            o.changed = o.changed || o.pending != o.current
+            o.current = o.pending
+        }
+        ptr.write(o)
+        0
+    }
+}
+
+priv fn release_output(node: u64) -> u64 needs { Wl, std.Unsafe } {
+    let o = std.ffi.Ptr.from_raw<Output>(node).read()
+    if o.xdg != 0 { destroy(o.xdg, 0) }
+    if o.proxy != 0 {
+        if o.version >= 3 { destroy(o.proxy, 0) } else { Wl.destroy(o.proxy) }
+    }
+    if o.name is .Some(name) { Wl.free(name.as_ptr()) }
+    Wl.free(node)
+    o.next
+}
+
+priv fn release_registry(registry: std.ffi.MutPtr<Registry>) needs { Wl, std.Unsafe } {
+    let node = registry.read().outputs
+    while node != 0 { node = release_output(node) }
+    Wl.free(registry.raw())
+}
+
+priv struct Screen {
+    id: u32
+    proxy: u64
+    name: str
+    mode: Mode
+}
+
+priv struct Display {
+    handle: u64
+    registry: u64
+    globals: std.ffi.MutPtr<Registry>
+    compositor: u64
+    shell: u64
+    xdg_manager: u64
+    viewporter: u64
+    interfaces: std.ffi.MutPtr<Interface>
+    messages: std.ffi.MutPtr<Message>
+    types: std.ffi.MutPtr<u64>
+    callback: u64
+    screens: Vec<Screen> = []
+    blocked: bool = false
+}
+
+priv fn connect() -> Display needs { Wl, std.Unsafe } fails { DisplayError } {
+    let handle = Wl.connect(0)
+    if handle == 0 { fail DisplayError { reason: "cannot connect to Wayland display" } }
+    errdefer Wl.disconnect(handle)
+    let interfaces = allocate<Interface>(6)?
+    errdefer Wl.free(interfaces.raw())
+    let messages = allocate<Message>(24)?
+    errdefer Wl.free(messages.raw())
+    let types = allocate<u64>(13)?
+    errdefer Wl.free(types.raw())
+    protocols(interfaces, messages, types)?
+    let callback = core(c"wl_callback_interface")?
+    let globals = allocate<Registry>(1)?
+    globals.write(Registry {})
+    errdefer release_registry(globals)
+    let registry = construct(handle, 1, core(c"wl_registry_interface")?, Wl.version(handle), [0; 5])?
+    errdefer Wl.destroy(registry)
+    if Wl.listen(registry, Wl.registry(), globals.raw(), 0) != 0 || Wl.roundtrip(handle) < 0 {
+        fail DisplayError { reason: "Wayland registry roundtrip failed" }
+    }
+    let r = globals.read()
+    if r.shell == 0 || r.compositor == 0 || r.version < 3 {
+        fail DisplayError { reason: "need wl_compositor v3 and zwlr_layer_shell_v1" }
+    }
+    let compositor = bind(registry, r.compositor, core(c"wl_compositor_interface")?, std.num.min(r.version, 4))?
+    errdefer Wl.destroy(compositor)
+    let shell = bind(registry, r.shell, interfaces.raw(), 1)?
+    errdefer Wl.destroy(shell)
+    let xdg_manager: u64 = 0
+    let viewporter: u64 = 0
+    if r.xdg_manager != 0 && r.viewporter != 0 {
+        xdg_manager = bind(registry, r.xdg_manager, interfaces.add(2).raw(), r.xdg_version)?
+        errdefer destroy(xdg_manager, 0)
+        viewporter = bind(registry, r.viewporter, interfaces.add(4).raw(), 1)?
+    }
+    Display { handle, registry, globals, compositor, shell, xdg_manager, viewporter, interfaces, messages, types, callback }
+}
+
+priv fn disconnect(move d: Display) needs { Wl, std.Unsafe } {
+    if d.viewporter != 0 { destroy(d.viewporter, 0) }
+    if d.xdg_manager != 0 { destroy(d.xdg_manager, 0) }
+    Wl.destroy(d.shell)
+    Wl.destroy(d.compositor)
+    Wl.destroy(d.registry)
+    release_registry(d.globals)
+    Wl.disconnect(d.handle)
+    Wl.free(d.types.raw())
+    Wl.free(d.messages.raw())
+    Wl.free(d.interfaces.raw())
+}
+
+priv const WAYLAND: std.sys.Token = std.sys.Token { raw: 0 }
+
+priv fn wait(mut d: Display, mut poll: std.sys.Poller, mut events: Vec<std.sys.PollEvent>, timeout: Option<u64>) needs { Wl, std.sys.Poll } fails { DisplayError, std.sys.IoError } {
+    let prepared = Wl.prepare(d.handle) == 0
+    let reading = prepared
+    defer { if reading { Wl.cancel(d.handle) } }
+    let blocked = try {
+        let _ = Wl.flush(d.handle)?
+        false
+    } catch {
+        std.os.Errno { code } if code == std.os.EAGAIN => true
+        e => fail DisplayError { reason: "Wayland flush: ${e.message()}" }
+    }
+    if blocked != d.blocked {
+        let interest = std.sys.Interest.of(.Readable)
+        std.sys.Poll.modify(mut poll, Wl.fd(d.handle), WAYLAND, if blocked { interest.with(.Writable) } else { interest })?
+        d.blocked = blocked
+    }
+    let _ = std.sys.Poll.wait(mut poll, mut events, if prepared { timeout } else { .Some(0) })?
+    for e in events {
+        if e.token != WAYLAND { continue }
+        if e.hangup || e.error { fail DisplayError { reason: "Wayland display disconnected" } }
+        if prepared && e.readable {
+            reading = false
+            if Wl.read(d.handle) < 0 { fail DisplayError { reason: "Wayland display read failed" } }
+        }
+    }
+}
+
+priv fn outputs(mut d: Display) -> bool needs { Wl, std.Unsafe } fails { DisplayError } {
+    let r = d.globals.read()
+    if r.failed { fail DisplayError { reason: "cannot allocate Wayland output state" } }
+    let changed = false
+    let node = r.outputs
+    let previous: u64 = 0
+    while node != 0 {
+        let ptr = std.ffi.MutPtr.from_raw<Output>(node)
+        let o = ptr.read()
+        if o.removed {
+            node = release_output(node)
+            if previous == 0 {
+                r.outputs = node
+                d.globals.write(r)
+            } else {
+                let prev = std.ffi.MutPtr.from_raw<Output>(previous)
+                prev.write(Output { next: node, ..prev.read() })
+            }
+            changed = true
+            continue
+        }
+        if o.proxy == 0 {
+            o.proxy = bind(d.registry, o.id, core(c"wl_output_interface")?, std.num.min(o.version, 4))?
+            ptr.write(o)
+            if Wl.listen(o.proxy, Wl.output(), node, 0) != 0 {
+                fail DisplayError { reason: "cannot listen for Wayland output changes" }
+            }
+            if d.xdg_manager != 0 {
+                o.xdg = construct(d.xdg_manager, 1, d.interfaces.add(3).raw(), Wl.version(d.xdg_manager), [0, o.proxy, 0, 0, 0])?
+                ptr.write(o)
+                if Wl.listen(o.xdg, Wl.output(), node, 0) != 0 {
+                    fail DisplayError { reason: "cannot listen for logical output size" }
+                }
+            }
+        }
+        changed = changed || o.changed
+        previous = node
+        node = o.next
+    }
+    if !changed { return false }
+    d.screens.clear()
+    node = r.outputs
+    while node != 0 {
+        let ptr = std.ffi.MutPtr.from_raw<Output>(node)
+        let o = ptr.read()
+        ptr.write(Output { changed: false, ..o })
+        node = o.next
+        let mode = o.current
+        if mode.width <= 0 || mode.height <= 0 || mode.scale <= 0 { continue }
+        if o.xdg != 0 && (mode.logical_width <= 0 || mode.logical_height <= 0) { continue }
+        let name = match o.name {
+            .Some(value) => value.to_str() catch { std.Malformed { .. } => fail DisplayError { reason: "invalid Wayland output name" } }
+            .None if o.version >= 4 => fail DisplayError { reason: "missing Wayland output name" }
+            .None => ""
+        }
+        d.screens.push(Screen { id: o.id, proxy: o.proxy, name, mode })
+    }
+    true
+}
+
+@derive(Copy)
+priv struct Events {
+    role: u64
+    serial: u32 = 0
+    pending: bool = false
+    closed: bool = false
+    ready: bool = true
+}
+
+@c_fn("otorama_surface")
+pub fn surface_event(state: u64, target: u64, opcode: u32, _message: u64, arguments: u64) -> i32 {
+    provide { std.Unsafe } {
+        let ptr = std.ffi.MutPtr.from_raw<Events>(state)
+        let e = ptr.read()
+        if target != e.role {
+            e.ready = true
+        } else if opcode == 0 {
+            let args = std.ffi.Ptr.from_raw<u64>(arguments)
+            e.serial = uint(args, 0)
+            e.pending = true
+        } else {
+            e.closed = true
+        }
+        ptr.write(e)
+        0
+    }
+}
+
+priv struct Layer {
+    surface: u64
+    role: u64
+    viewport: u64
+    events: std.ffi.MutPtr<Events>
+    callback: u64 = 0
+    window: u64 = 0
+    placement: Placement
+}
+
+priv fn place(layer: Layer) needs { Wl } {
+    let p = layer.placement
+    send(layer.role, 0, p.logical_width.to_u64(), p.logical_height.to_u64())
+    let margins: [u64; 4] = [p.top.to_u64(), 0, 0, p.left.to_u64()]
+    let _ = Wl.marshal(layer.role, 3, 0, 1, 0, mut margins)
+    send(layer.surface, 8, p.buffer_scale.to_u64(), 0)
+    if layer.viewport != 0 { send(layer.viewport, 2, p.logical_width.to_u64(), p.logical_height.to_u64()) }
+}
+
+priv fn open_layer(d: Display, output: u64, level: u32, placement: Placement) -> Layer needs { Wl, std.Unsafe } fails { DisplayError } {
+    let events = allocate<Events>(1)?
+    errdefer Wl.free(events.raw())
+    let version = Wl.version(d.compositor)
+    let surface = construct(d.compositor, 0, core(c"wl_surface_interface")?, version, [0; 5])?
+    errdefer destroy(surface, 0)
+    let role = construct(d.shell, 0, d.interfaces.add(1).raw(), 1, [0, surface, output, level.to_u64(), c"otorama".as_ptr()])?
+    errdefer destroy(role, 7)
+    events.write(Events { role })
+    if Wl.listen(role, Wl.surface(), events.raw(), 0) != 0 {
+        fail DisplayError { reason: "cannot listen for layer configuration" }
+    }
+    let viewport = if d.viewporter == 0 { 0 } else {
+        construct(d.viewporter, 1, d.interfaces.add(5).raw(), 1, [0, surface, 0, 0, 0])?
+    }
+    errdefer { if viewport != 0 { destroy(viewport, 0) } }
+    let layer = Layer { surface, role, viewport, events, placement }
+    place(layer)
+    send(role, 1, 5, 0)
+    send(role, 2, std.u32.MAX.to_u64(), 0)
+    send(role, 4, 0, 0)
+    let empty = construct(d.compositor, 1, core(c"wl_region_interface")?, version, [0; 5])?
+    send(surface, 5, empty, 0)
+    destroy(empty, 0)
+    send(surface, 6, 0, 0)
+    layer
+}
+
+priv fn close_layer(move layer: Layer) needs { Wl } {
+    if layer.window != 0 { Wl.destroy_window(layer.window) }
+    if layer.callback != 0 { Wl.destroy(layer.callback) }
+    if layer.viewport != 0 { destroy(layer.viewport, 0) }
+    destroy(layer.role, 7)
+    destroy(layer.surface, 0)
+    Wl.free(layer.events.raw())
+}
+
+priv fn reposition(mut layer: Layer, placement: Placement) needs { Wl } {
+    layer.placement = placement
+    place(layer)
+    if layer.window != 0 { Wl.resize(layer.window, placement.buffer_width, placement.buffer_height, 0, 0) }
+}
+
+priv fn configure(mut layer: Layer) -> bool needs { Wl, std.Unsafe } fails { DisplayError } {
+    let e = layer.events.read()
+    if layer.callback != 0 && e.ready {
+        Wl.destroy(layer.callback)
+        layer.callback = 0
+    }
+    if !e.pending || e.closed { return false }
+    send(layer.role, 6, e.serial.to_u64(), 0)
+    layer.events.write(Events { pending: false, ..e })
+    if layer.window != 0 { return false }
+    let p = layer.placement
+    layer.window = Wl.window(layer.surface, p.buffer_width, p.buffer_height)
+    if layer.window == 0 { fail DisplayError { reason: "wl_egl_window_create failed" } }
+    true
+}
+
+priv fn request_frame(mut layer: Layer, d: Display) needs { Wl, std.Unsafe } fails { DisplayError } {
+    let callback = construct(layer.surface, 3, d.callback, Wl.version(layer.surface), [0; 5])?
+    layer.callback = callback
+    layer.events.write(Events { ready: false, ..layer.events.read() })
+    if Wl.listen(callback, Wl.surface(), layer.events.raw(), 0) != 0 {
+        fail DisplayError { reason: "cannot listen for frame callback" }
+    }
+}

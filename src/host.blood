@@ -1,0 +1,398 @@
+namespace otorama
+
+priv const CAPTURE: std.sys.Token = std.sys.Token { raw: 1 }
+priv const CONTROL: std.sys.Token = std.sys.Token { raw: 2 }
+priv const WATCH: std.sys.Token = std.sys.Token { raw: 3 }
+priv const COMPILED: std.sys.Token = std.sys.Token { raw: 4 }
+
+priv bundle Platform = {
+    Wl, std.Unsafe, otorama.render.Egl, otorama.render.Gl, otorama.capture.PipeWire, otorama.control.Unix,
+    std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Poll
+}
+
+priv struct Pane {
+    name: str
+    output: u32
+    level: u32
+    index: u64
+    layer: Layer
+    surface: Option<otorama.render.Surface> = .None
+    motion: otorama.spectrum.Motion
+    period: u64
+    last: u64 = 0
+    dirty: bool = true
+    due: u64 = 0
+}
+
+priv struct Host {
+    display: Display
+    renderer: otorama.render.Renderer
+    scene: otorama.config.Scene
+    watch: otorama.config.Watch
+    server: otorama.control.Server
+    poll: std.sys.Poller
+    events: Vec<std.sys.PollEvent> = []
+    hidden: bool
+    panes: Vec<Pane> = []
+    engine: otorama.spectrum.Engine
+    monitor: Option<otorama.capture.Monitor> = .None
+    retry: u64 = 0
+    pcm: Vec<f32> = []
+    delay: u64 = 0
+    start: u64
+    reload: bool = false
+    reply: Option<u64> = .None
+}
+
+priv fn dispose(r: otorama.render.Renderer, move pane: Pane) needs { Wl, otorama.render.Egl } {
+    if move pane.surface is .Some(surface) { r.release(move surface) }
+    close_layer(move pane.layer)
+}
+
+priv fn clear(r: otorama.render.Renderer, move panes: Vec<Pane>) needs { Wl, otorama.render.Egl } {
+    for pane in move panes { dispose(r, move pane) }
+}
+
+priv fn reconcile(mut h: Host) needs { Wl, otorama.render.Egl, std.Unsafe } fails { DisplayError } {
+    let old = std.mem.take(mut h.panes)
+    defer clear(h.renderer, move old)
+    if h.hidden { return }
+    for screen in h.display.screens {
+        let refresh = screen.mode.refresh.to_u64()
+        let period = if refresh == 0 { 0 } else { 1_000_000_000_000 / refresh }
+        for index in 0..h.scene.views.len() {
+            let v = h.scene.views[index]
+            if v.output != "*" && v.output != screen.name { continue }
+            let .Some(p) = layout(screen.mode, v) else { continue }
+            let reuse = for i in 0..old.len() {
+                let pane = old[i]
+                if pane.name == v.name && pane.output == screen.id && pane.level == v.layer && !pane.layer.events.read().closed {
+                    break old.swap_remove(i) catch { NotFound { .. } => fail DisplayError { reason: "lost layer during layout" } }
+                }
+            } else {
+                Pane {
+                    name: v.name.clone(), output: screen.id, level: v.layer, index, period
+                    layer: open_layer(h.display, screen.proxy, v.layer, p)?
+                    motion: otorama.spectrum.Motion.new()
+                }
+            }
+            reuse.index = index
+            reuse.period = period
+            reuse.motion.show_peaks = h.renderer.uses_peaks(index)
+            let prev = reuse.layer.placement
+            if (prev.left != p.left || prev.top != p.top) && !reuse.layer.events.read().ready {
+                let layer = open_layer(h.display, screen.proxy, v.layer, p) catch {
+                    e => {
+                        dispose(h.renderer, move reuse)
+                        fail e
+                    }
+                }
+                if reuse.surface.take() is .Some(surface) { h.renderer.release(move surface) }
+                close_layer(std.mem.replace(mut reuse.layer, move layer))
+            } else if prev != p {
+                reposition(mut reuse.layer, p)
+            }
+            reuse.dirty = true
+            h.panes.push(move reuse)
+        }
+    }
+}
+
+priv fn paint(mut h: Host, samples: bool) -> u64 needs { Wl, std.Unsafe, std.sys.Clock, otorama.render.Egl, otorama.render.Gl } fails { DisplayError, otorama.render.Error } {
+    let now = std.sys.Clock.now()
+    let next = std.u64.MAX
+    let i: u64 = 0
+    while i < h.panes.len() {
+        if h.panes[i].layer.events.read().closed {
+            let pane = h.panes.swap_remove(i) catch { NotFound { .. } => fail DisplayError { reason: "lost closed layer" } }
+            dispose(h.renderer, move pane)
+            continue
+        }
+        if configure(mut h.panes[i].layer)? {
+            h.panes[i].surface = .Some(h.renderer.surface(h.panes[i].layer.window)?)
+        }
+        i += 1
+    }
+    for pane in mut h.panes {
+        if pane.layer.callback != 0 { continue }
+        let .Some(surface) = pane.surface else { continue }
+        if !samples && !pane.dirty && pane.due > now {
+            next = std.num.min(next, pane.due)
+            continue
+        }
+        let v = h.scene.views[pane.index]
+        let cutoff = (now + pane.period).saturating_sub(h.delay)
+        let changed = pane.motion.step(h.engine, cutoff, v.settings)
+        if !changed && !pane.dirty {
+            pane.due = if pane.motion.active() {
+                now + (if pane.period == 0 { 16_666_667 } else { pane.period })
+            } else if h.engine.next(cutoff) is .Some(at) {
+                (at + h.delay).saturating_sub(pane.period)
+            } else {
+                std.u64.MAX
+            }
+            next = std.num.min(next, pane.due)
+            continue
+        }
+        let time = ((now - h.start).to_f64() / 1_000_000_000.0).to_f32()
+        let dt = if pane.last == 0 { 0.0 } else { ((now - pane.last).to_f64() / 1_000_000_000.0).to_f32() }
+        request_frame(mut pane.layer, h.display)?
+        h.renderer.draw(
+            surface, pane.index, geometry(pane.layer.placement), v,
+            pane.motion.bands, pane.motion.peaks, pane.motion.hit, time, dt
+        )?
+        pane.last = now
+        pane.dirty = false
+        pane.due = 0
+    }
+    next
+}
+
+priv fn reset(mut h: Host) {
+    h.engine.reset()
+    for pane in mut h.panes { pane.dirty = true }
+}
+
+priv fn delay(h: Host) -> u64 {
+    if h.monitor is .Some(m) { (h.scene.delays.get(m.sink()) ?? 0) * 1_000_000 } else { 0 }
+}
+
+priv fn stop_capture(mut h: Host) needs { otorama.capture.PipeWire, std.Unsafe, std.sys.Poll } fails { std.sys.IoError } {
+    if h.monitor.take() is .Some(m) {
+        defer otorama.capture.Monitor.close(move m)
+        std.sys.Poll.deregister(mut h.poll, m.fd())?
+    }
+    reset(mut h)
+    h.delay = 0
+    h.retry = 0
+}
+
+priv fn capture(mut h: Host, ready: bool, now: u64) -> bool needs { otorama.capture.PipeWire, std.Unsafe, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError } {
+    if !ready && now < h.retry { return false }
+    let batch: Option<Result<otorama.capture.Batch, otorama.capture.Error>> = .None
+    h.monitor = match move h.monitor {
+        .Some(m) => {
+            batch = .Some(try m.drain(mut h.pcm))
+            .Some(move m)
+        }
+        .None => {
+            try {
+                let m = otorama.capture.open(h.scene.target)?
+                .Some(move m)
+            } catch {
+                e => {
+                    if h.retry == 0 { std.sys.Stdio.eprintln("otorama: capture: $e; retrying") }
+                    h.retry = now + 1_000_000_000
+                    .None
+                }
+            }
+        }
+    }
+    let .Some(result) = move batch else {
+        if h.monitor is .Some(active) {
+            std.sys.Poll.register(mut h.poll, active.fd(), CAPTURE, std.sys.Interest.of(.Readable))?
+            h.retry = std.u64.MAX
+            h.delay = delay(h)
+        }
+        return false
+    }
+    match result {
+        .Err(e) => {
+            std.sys.Stdio.eprintln("otorama: capture: $e; reconnecting")
+            stop_capture(mut h)?
+            h.retry = now + 1_000_000_000
+            true
+        }
+        .Ok(batch) => {
+            if batch.reset {
+                reset(mut h)
+                h.delay = delay(h)
+            }
+            if !h.pcm.is_empty() { h.engine.push(h.pcm, batch.end_ns) }
+            batch.reset || !h.pcm.is_empty()
+        }
+    }
+}
+
+priv fn command(mut h: Host, move request: otorama.control.Request, compiling: bool) needs { Wl, otorama.control.Unix, otorama.render.Egl, std.Unsafe } fails { DisplayError } {
+    let id = request.id
+    match move request.command {
+        .Hide => {
+            h.hidden = true
+            clear(h.renderer, std.mem.take(mut h.panes))
+            if Wl.roundtrip(h.display.handle) < 0 {
+                h.server.reply(id, "could not confirm unmap with Wayland")
+                fail DisplayError { reason: "Wayland unmap roundtrip failed" }
+            }
+        }
+        .Show => {
+            if h.hidden {
+                h.hidden = false
+                h.retry = 0
+                reconcile(mut h) catch {
+                    e => {
+                        h.server.reply(id, e.reason)
+                        fail e
+                    }
+                }
+            }
+        }
+        .Reload => {
+            if h.reply is .Some(previous) { h.server.reply(previous, "superseded by a newer reload") }
+            h.reply = .Some(id)
+            h.reload = true
+            return
+        }
+        .Set { name, param, value } => {
+            if compiling || h.reload || h.watch.deadline().is_some() {
+                h.server.reply(id, "reload pending; retry set after reload")
+                return
+            }
+            h.scene.set(name, param, value) catch {
+                otorama.config.Error { message } => {
+                    h.server.reply(id, message)
+                    return
+                }
+            }
+            for pane in mut h.panes {
+                if pane.name == name { pane.dirty = true }
+            }
+        }
+    }
+    h.server.reply(id, "")
+}
+
+priv fn drive(mut h: Host, compiling: bool) needs { Platform } fails { DisplayError } {
+    try {
+        loop {
+            if Wl.pending(h.display.handle) < 0 { fail DisplayError { reason: "Wayland dispatch failed" } }
+            let now = std.sys.Clock.now()
+            let control = (h.server.deadline() ?? std.u64.MAX) <= now
+            let audio = false
+            let compiled = false
+            for e in h.events {
+                if e.token == CONTROL { control = true }
+                if e.token == CAPTURE { audio = true }
+                if e.token == WATCH { h.watch.drain(now) }
+                if e.token == COMPILED { compiled = true }
+            }
+            h.events.clear()
+            if control {
+                if h.server.next(now)? is .Some(request) { command(mut h, move request, compiling)? }
+            }
+            if outputs(mut h.display)? { reconcile(mut h)? }
+            let next = std.u64.MAX
+            if h.hidden {
+                if h.monitor.is_some() { stop_capture(mut h)? }
+            } else {
+                let samples = capture(mut h, audio, now)?
+                next = std.num.min(paint(mut h, samples)?, h.retry)
+            }
+            if compiled { return }
+            if !compiling {
+                let edit = h.watch.deadline() ?? std.u64.MAX
+                if h.reload || edit <= now { return }
+                next = std.num.min(next, edit)
+            }
+            next = std.num.min(next, h.server.deadline() ?? std.u64.MAX)
+            let timeout: Option<u64> = if next == std.u64.MAX { .None } else { .Some(next.saturating_sub(std.sys.Clock.now())) }
+            wait(mut h.display, mut h.poll, mut h.events, timeout)?
+        }
+    } catch {
+        otorama.control.Error { message } => fail DisplayError { reason: message }
+        otorama.render.Error { reason } => fail DisplayError { reason }
+        std.sys.IoError { kind, path } => fail DisplayError { reason: "poll $path: ${kind.message()}" }
+        _ => ?
+    }
+}
+
+priv fn reply(mut h: Host, error: str) needs { otorama.control.Unix, std.sys.Stdio } {
+    if !error.is_empty() { std.sys.Stdio.eprintln("otorama: $error") }
+    if h.reply.take() is .Some(id) { h.server.reply(id, error) }
+}
+
+priv fn reload(mut h: Host, path: str) needs { Platform, std.tasks.Tasks } fails { DisplayError, std.sys.IoError } {
+    h.reload = false
+    let scene = h.watch.load(path) catch {
+        e => {
+            reply(mut h, e.message)
+            return
+        }
+    }
+    let wake = h.poll.waker(COMPILED)?
+    defer std.sys.Waker.release(move wake)
+    let job = h.renderer.job()
+    let (status, result) = scope {
+        let task = fork {
+            defer wake.wake()
+            try otorama.render.Job.prepare(job.clone(), scene.views, path)
+        }
+        let status = try drive(mut h, true)
+        (move status, std.tasks.Task.join_ok(move task))
+    }
+    h.watch.drain(std.sys.Clock.now())
+    if status.is_err() || h.reload || h.watch.deadline().is_some() {
+        if move result is .Ok(candidate) { h.renderer.discard(move candidate) }
+        if move status is .Err(e) { fail e }
+        return
+    }
+    match move result {
+        .Err(e) => reply(mut h, e.reason)
+        .Ok(candidate) => {
+            h.renderer.commit(move candidate)
+            if scene.target != h.scene.target { stop_capture(mut h)? }
+            h.scene = move scene
+            let target = delay(h)
+            if h.delay != target {
+                h.delay = target
+                for pane in mut h.panes { pane.motion = otorama.spectrum.Motion.new() }
+            }
+            reconcile(mut h)?
+            reply(mut h, "")
+        }
+    }
+}
+
+priv fn startup(path: str, hidden: bool) -> Host needs { Platform, std.sys.Env } fails { DisplayError, std.sys.IoError, otorama.config.Error, otorama.control.Error, otorama.render.Error } {
+    let server = otorama.control.open()?
+    errdefer otorama.control.Server.close(move server)
+    let watch = otorama.config.Watch.open()?
+    errdefer otorama.config.Watch.close(move watch)
+    let scene = watch.load(path)?
+    let display = connect()?
+    errdefer disconnect(move display)
+    let renderer = otorama.render.open(display.handle)?
+    errdefer otorama.render.Renderer.close(move renderer)
+    let job = renderer.job()
+    let candidate = otorama.render.Job.prepare(move job, scene.views, path)?
+    renderer.commit(move candidate)
+    let poll = std.sys.Poll.open()?
+    Host {
+        display: move display, renderer: move renderer, scene: move scene
+        watch: move watch, server: move server, poll: move poll
+        hidden, engine: otorama.spectrum.Engine.new(), start: std.sys.Clock.now()
+    }
+}
+
+priv fn shutdown(move h: Host) needs { Platform } fails { std.sys.IoError } {
+    if move h.monitor is .Some(m) { otorama.capture.Monitor.close(move m) }
+    clear(h.renderer, move h.panes)
+    otorama.render.Renderer.close(move h.renderer)
+    disconnect(move h.display)
+    otorama.config.Watch.close(move h.watch)
+    otorama.control.Server.close(move h.server)
+    std.sys.Poll.close(mut h.poll)?
+}
+
+priv fn run(path: str, hidden: bool) needs { Platform, std.sys.Env, std.tasks.Tasks } fails { DisplayError, std.sys.IoError, otorama.config.Error, otorama.control.Error, otorama.render.Error } {
+    let h = startup(path, hidden)?
+    defer shutdown(move h)?
+    let read = std.sys.Interest.of(.Readable)
+    std.sys.Poll.register(mut h.poll, Wl.fd(h.display.handle), WAYLAND, read)?
+    std.sys.Poll.register(mut h.poll, h.watch.fd(), WATCH, read)?
+    std.sys.Poll.register(mut h.poll, h.server.fd(), CONTROL, read)?
+    while true {
+        drive(mut h, false)?
+        reload(mut h, path)?
+    }
+}

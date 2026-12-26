@@ -1,0 +1,21 @@
+Package {
+    name: "otorama"
+    toolchain: "0.0.21"
+    src: "src"
+    entry: "otorama.main"
+    deps: [
+        Dep { name: "audio", source: .Blood, caps: [.Fs] }
+        Dep { name: "toml", source: .Blood }
+    ]
+    ffi: Ffi {
+        symbols: [
+            "wl_display_*", "wl_proxy_*", "wl_egl_window_*",
+            "otorama_registry", "otorama_output", "otorama_surface",
+            "dlsym", "strcmp", "strdup", "calloc", "free",
+            "pw_*", "otorama_capture_*", "__atomic_load_8", "__atomic_exchange_8", "__atomic_compare_exchange_8",
+            "bind", "connect", "chmod",
+            "egl*", "gl*"
+        ]
+        linux: Link { libs: ["wayland-client", "wayland-egl", "dl", "EGL", "GLESv2", "pipewire-0.3", "atomic"] }
+    }
+}
