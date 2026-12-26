@@ -33,6 +33,7 @@ priv struct Host {
     server: otorama.control.Server
     poll: std.sys.Poller
     events: Vec<std.sys.PollEvent> = []
+    first_frame: u64
     hidden: bool
     unmap: Option<Fence> = .None
     panes: Vec<Pane> = []
@@ -153,6 +154,7 @@ priv fn paint(mut h: Host, samples: bool) -> (u64, bool) needs { Wl, std.Unsafe,
             otorama.render.Error { reason, lost, .. } => fail DisplayError { reason, look: look.path.clone(), lost }
             _ => ?
         }
+        h.first_frame = std.u64.MAX
         next = std.num.min(next, pane.due)
     }
     (next, waiting)
@@ -251,7 +253,7 @@ priv fn change(mut h: Host, id: u64, move choice: str) needs { otorama.control.U
     h.pending = .Some(Change { id, choice })
 }
 
-priv fn command(mut h: Host, move request: otorama.control.Request, compiling: bool) needs { Platform } fails { DisplayError } {
+priv fn command(mut h: Host, move request: otorama.control.Request, busy: bool) needs { Platform } fails { DisplayError } {
     let id = request.id
     match move request.command {
         .Hide => {
@@ -261,7 +263,7 @@ priv fn command(mut h: Host, move request: otorama.control.Request, compiling: b
             }
             h.hidden = true
             clear(h.renderer, std.mem.take(mut h.panes))
-            if compiling { h.reload = true }
+            if busy { h.reload = true }
             if h.pending.take() is .Some(pending) { h.server.reply(pending.id, "cancelled by hide") }
             let fence = h.unmap.take() ?? sync(h.display)?
             fence.replies.push(id)
@@ -297,7 +299,7 @@ priv fn command(mut h: Host, move request: otorama.control.Request, compiling: b
         .Reload => { change(mut h, id, ""); return }
         .Look(choice) => { change(mut h, id, move choice); return }
         .Delay { sink, ms } => {
-            if compiling || h.reload || h.watch.deadline().is_some() {
+            if busy || h.reload || h.watch.deadline().is_some() {
                 h.server.reply(id, "reload pending; retry delay after reload")
                 return
             }
@@ -310,7 +312,7 @@ priv fn command(mut h: Host, move request: otorama.control.Request, compiling: b
             retime(mut h)
         }
         .Set { name, param, value } => {
-            if compiling || h.reload || h.watch.deadline().is_some() {
+            if busy || h.reload || h.watch.deadline().is_some() {
                 h.server.reply(id, "reload pending; retry set after reload")
                 return
             }
@@ -328,7 +330,22 @@ priv fn command(mut h: Host, move request: otorama.control.Request, compiling: b
     h.server.reply(id, "")
 }
 
-priv fn drive(mut h: Host, compiling: bool) needs { Platform } fails { DisplayError } {
+@derive(Copy, Eq)
+priv enum Work { Idle, Compile, Upload }
+
+priv fn warn_startup(h: Host, work: Work) needs { std.Unsafe, std.sys.Stdio } {
+    if h.hidden || h.display.globals.read().outputs == 0 { return }
+    let reason = if h.display.screens.is_empty() { "a screen" }
+        else if !h.display.screens.any({ s => !h.desk.asleep.contains(s.name) &&
+            (work != .Idle || (h.scene.index(s.name) is .Some(i) && !h.failed.contains(h.scene.looks[i].path))) }) { return }
+        else if work == .Compile { "shaders to compile" }
+        else if !h.panes.is_empty() && !h.panes.any({ p => p.surface.is_some() }) { "the compositor to configure a layer" }
+        else { "the first frame" }
+    std.sys.Stdio.eprintln("otorama: no picture after 5 seconds; waiting for $reason")
+}
+
+priv fn drive(mut h: Host, work: Work) needs { Platform } fails { DisplayError } {
+    let busy = work != .Idle
     try {
         loop {
             if Wl.pending(h.display.handle) < 0 { fail DisplayError { reason: "Wayland dispatch failed" } }
@@ -349,10 +366,10 @@ priv fn drive(mut h: Host, compiling: bool) needs { Platform } fails { DisplayEr
             }
             h.events.clear()
             if control {
-                if h.server.next(now)? is .Some(request) { command(mut h, move request, compiling)? }
+                if h.server.next(now)? is .Some(request) { command(mut h, move request, busy)? }
             }
             if outputs(mut h.display)? {
-                if compiling { h.reload = true }
+                if work == .Upload { h.reload = true }
                 reconcile(mut h)?
             }
             let next = std.u64.MAX
@@ -366,8 +383,13 @@ priv fn drive(mut h: Host, compiling: bool) needs { Platform } fails { DisplayEr
                 moving = waiting || h.panes.any({ p => p.playing || (p.dirty && p.layer.callback != 0) })
             }
             next = std.num.min(next, watch_windows(mut h.desk, mut h.poll, now, moving, h.inputs & 32 != 0)?)
-            if compiling && compiled { return }
-            if !compiling && (!h.hidden || h.scene.looks.is_empty()) {
+            if now >= h.first_frame {
+                h.first_frame = std.u64.MAX
+                warn_startup(h, work)
+            }
+            next = std.num.min(next, h.first_frame)
+            if busy && compiled { return }
+            if !busy && (!h.hidden || h.scene.looks.is_empty()) {
                 let edit = h.watch.deadline() ?? std.u64.MAX
                 if h.reload || edit <= now { return }
                 next = std.num.min(next, edit)
@@ -421,7 +443,7 @@ priv fn reload(mut h: Host) needs { Platform, std.tasks.Tasks } fails { DisplayE
                 (move watch, move result)
             }
         }
-        let status = try drive(mut h, true)
+        let status = try drive(mut h, .Compile)
         (move status, std.tasks.Task.join_ok(move task))
     }
     let ready = match move loaded {
@@ -486,6 +508,7 @@ priv fn reload(mut h: Host) needs { Platform, std.tasks.Tasks } fails { DisplayE
 }
 
 priv fn startup(library: otorama.config.Library, hidden: bool) -> Host needs { Platform, std.sys.Env } fails { DisplayError, std.sys.IoError, otorama.config.Error, otorama.control.Error, otorama.render.Error } {
+    let first_frame = if hidden { std.u64.MAX } else { std.sys.Clock.now() + 5_000_000_000 }
     let server = otorama.control.open()?
     errdefer otorama.control.Server.close(move server)
     let watch = otorama.config.Watch.open()?
@@ -498,7 +521,7 @@ priv fn startup(library: otorama.config.Library, hidden: bool) -> Host needs { P
     Host {
         desk: desktop()
         display: move display, renderer: move renderer, library: library.clone()
-        watch: move watch, server: move server, poll: move poll
+        watch: move watch, server: move server, poll: move poll, first_frame
         hidden, engine: otorama.spectrum.Engine.new(), analysis: otorama.spectrum.Analysis.new()
     }
 }
@@ -524,9 +547,10 @@ priv fn run(library: otorama.config.Library, hidden: bool) needs { Platform, std
     std.sys.Poll.register(mut h.poll, Wl.fd(h.display.handle), WAYLAND, read)?
     std.sys.Poll.register(mut h.poll, h.watch.fd(), WATCH, read)?
     std.sys.Poll.register(mut h.poll, h.server.fd(), CONTROL, read)?
+    discover(mut h.display, mut h.poll, mut h.events)?
     while true {
         try {
-            drive(mut h, false)?
+            drive(mut h, .Idle)?
             reload(mut h)?
         } catch {
             DisplayError { reason, look, lost: false } if !look.is_empty() => {

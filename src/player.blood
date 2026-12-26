@@ -56,7 +56,7 @@ priv fn replacements(mut h: Host, scene: otorama.config.Scene, candidate: otoram
             defer wake.wake()
             try job.upload(requests, scene.looks)
         }
-        let status = try drive(mut h, true)
+        let status = try drive(mut h, .Upload)
         (move status, std.tasks.Task.join_ok(move task))
     }
     let stages = match move result {

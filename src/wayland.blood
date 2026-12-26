@@ -398,6 +398,22 @@ priv fn wait(mut d: Display, mut poll: std.sys.Poller, mut events: Vec<std.sys.P
     }
 }
 
+priv fn discover(mut d: Display, mut poll: std.sys.Poller, mut events: Vec<std.sys.PollEvent>) needs { Wl, std.Unsafe, std.sys.Poll, std.sys.Clock } fails { DisplayError, std.sys.IoError } {
+    if d.globals.read().outputs == 0 { return }
+    let _ = outputs(mut d)?
+    let fence = sync(d)?
+    defer close_fence(move fence)
+    let until = std.sys.Clock.now() + 100_000_000
+    while !fence.events.read().ready {
+        let now = std.sys.Clock.now()
+        if now >= until { return }
+        wait(mut d, mut poll, mut events, .Some(until - now))?
+        if events.any({ e => e.token != WAYLAND }) { return }
+        if Wl.pending(d.handle) < 0 { fail DisplayError { reason: "Wayland output dispatch failed" } }
+        events.clear()
+    }
+}
+
 priv fn outputs(mut d: Display) -> bool needs { Wl, std.Unsafe } fails { DisplayError } {
     let r = d.globals.read()
     if r.failed { fail DisplayError { reason: "cannot allocate Wayland output state" } }
@@ -480,7 +496,7 @@ priv fn sync(d: Display) -> Fence needs { Wl, std.Unsafe } fails { DisplayError 
     let callback = construct(d.handle, 0, d.callback, 1, [0; 5])?
     errdefer Wl.destroy(callback)
     if Wl.listen(callback, Wl.surface(), events.raw(), 0) != 0 {
-        fail DisplayError { reason: "cannot confirm unmap with Wayland" }
+        fail DisplayError { reason: "cannot listen for Wayland sync" }
     }
     Fence { callback, events }
 }
