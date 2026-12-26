@@ -259,12 +259,12 @@ pub fn Engine.push(mut e: Engine, pcm: [f32], end_ns: u64) {
     e.end_ns = end_ns
 }
 
-priv fn Engine.oldest(e: Engine) -> u64 {
+priv fn oldest(e: Engine) -> u64 {
     e.count.saturating_sub(HISTORY)
 }
 
 pub fn Engine.next(e: Engine, cutoff_ns: u64) -> Option<u64> {
-    let lo = e.oldest()
+    let lo = oldest(e)
     let hi = e.count
     while lo < hi {
         let mid = lo + (hi - lo) / 2
