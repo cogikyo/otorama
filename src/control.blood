@@ -18,7 +18,6 @@ priv const REPLY_NS: u64 = 10_000_000_000
 priv const HIDE_NS: u64 = 440_000_000
 priv const START_NS: u64 = 60_000_000
 priv const MAX_PACKET: u64 = 4096
-priv const OVERFLOW: u64 = 32
 priv const USAGE: str = "expected: otorama ctl hide|show|reload|set VIEW PARAM VALUE"
 
 @repr(C)
@@ -141,7 +140,7 @@ pub linear struct Server {
     priv listener: std.os.Fd
     priv ep: i32
     priv serial: u64 = 0
-    priv peers: [Peer; 33] = [Peer {}; 33]
+    priv peers: [Peer; 32] = [Peer {}; 32]
 }
 
 pub fn open() -> Server needs { Unix, std.sys.Env } fails { Error } {
@@ -219,30 +218,25 @@ pub fn Server.reply(mut s: Server, id: u64, error: str) needs { Unix } {
     }
 }
 
-priv fn Server.listen(s: Server, enabled: bool) needs { Unix } fails { Error } {
-    let event = std.os.ep_entry_for(std.os.host_cpu(), if enabled { std.os.EPOLLIN } else { 0 }, 0)
-    if std.os.ep_ctl(s.ep, std.os.EPOLL_CTL_MOD, s.listener.borrow().raw_fd(), event) != 0 {
-        fail Error { message: "cannot change control socket readiness" }
+priv fn Server.accept(mut s: Server, now_ns: u64) needs { Unix } {
+    let fd = std.os.accept_nonblocking(s.listener) catch { std.os.Errno { .. } => return }
+    if !same_user(fd) {
+        std.os.close_quiet(move fd)
+        return
     }
-}
-
-priv fn Server.accept(mut s: Server, now_ns: u64) needs { Unix } fails { Error } {
     for i in 0..s.peers.len() {
         if s.peers[i].fd >= 0 { continue }
-        let fd = std.os.accept_nonblocking(s.listener) catch { std.os.Errno { .. } => return }
-        if !same_user(fd) {
-            std.os.close_quiet(move fd)
-            return
-        }
         let event = std.os.ep_entry_for(std.os.host_cpu(), std.os.EPOLLIN | std.os.EPOLLONESHOT, i + 1)
         if std.os.ep_ctl(s.ep, std.os.EPOLL_CTL_ADD, fd.borrow().raw_fd(), event) != 0 {
             finish(move fd, "cannot poll control client")
             return
         }
         s.peers[i] = Peer { fd: std.os.into_raw(move fd), expires: now_ns + READ_NS }
-        if i == OVERFLOW { s.listen(false)? }
         return
     }
+    let discard: [u8; 1] = [0; 1]
+    let _ = std.os.recv(fd, mut discard) ?? 0
+    finish(move fd, "too many control clients")
 }
 
 priv fn command(args: [str]) -> Command fails { Error } {
@@ -274,12 +268,10 @@ priv fn receive(fd: std.os.Fd) -> str needs { std.os.Libc } fails { Error } {
 }
 
 pub fn Server.next(mut s: Server, now_ns: u64) -> Option<Request> needs { Unix } fails { Error } {
-    for i in 0..s.peers.len() {
-        let p = s.peers[i]
+    for p in mut s.peers {
         if p.fd >= 0 && p.expires <= now_ns {
             finish(std.os.from_raw(p.fd), "control request timed out")
-            s.peers[i] = Peer {}
-            if i == OVERFLOW { s.listen(true)? }
+            p = Peer {}
         }
     }
     let events = std.os.EpollEvents { words: [0; 256] }
@@ -291,15 +283,13 @@ pub fn Server.next(mut s: Server, now_ns: u64) -> Option<Request> needs { Unix }
         if n == 0 { return .None }
         let slot = std.os.ep_event_data(events, std.os.epoll_layout(std.os.host_cpu()), 0)
         if slot == 0 {
-            s.accept(now_ns)?
+            s.accept(now_ns)
             continue
         }
         let i = slot - 1
-        if i == OVERFLOW { s.listen(true)? }
         let fd = std.os.from_raw(s.peers[i].fd)
         let cmd = try {
             let packet = receive(fd)?
-            if i == OVERFLOW { fail Error { message: "too many control clients" } }
             command(packet.split("\0"))?
         } catch {
             Error { message } => {
