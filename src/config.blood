@@ -1,0 +1,276 @@
+namespace otorama.config
+
+pub struct Error { pub message: str }
+
+pub struct Scene {
+    pub target: str = ""
+    pub delays: Map<str, u64>
+    pub views: Vec<View>
+}
+
+pub struct View {
+    pub name: str
+    pub output: str = "*"
+    pub layer: u32 = 1
+    pub anchor: str = "top-left"
+    pub x: i32 = 0
+    pub y: i32 = 0
+    pub width: i32
+    pub height: i32
+    pub settings: otorama.spectrum.Settings
+    pub shader: str
+    pub source: str
+    pub params: Vec<Param>
+    pub line: u64
+}
+
+pub struct Param { pub name: str, pub value: Value, pub line: u64 }
+
+@derive(Copy, Eq)
+pub enum Value { Float(f32), Rgb(f32, f32, f32) }
+
+pub fn Scene.set(mut s: Scene, name: str, param: str, value: Value) fails { Error } {
+    for v in mut s.views {
+        if v.name != name { continue }
+        for p in mut v.params {
+            if p.name != param { continue }
+            if p.value is .Float(_) && !(value is .Float(_)) {
+                fail Error { message: "$name.$param: expected a number" }
+            }
+            if p.value is .Rgb(_, _, _) && !(value is .Rgb(_, _, _)) {
+                fail Error { message: "$name.$param: expected #RRGGBB" }
+            }
+            p.value = value
+            return
+        }
+        fail Error { message: "$name: unknown parameter '$param'" }
+    }
+    fail Error { message: "unknown view '$name'" }
+}
+
+priv fn rgb(text: str) -> Option<Value> {
+    if !text.starts_with("#") || text.len() != 7 { return .None }
+    let bytes: [u8; 3] = [0; 3]
+    if (std.enc.hex_decode(text[1..7], mut bytes) ?? 0) != 3 { return .None }
+    .Some(.Rgb(bytes[0].to_f32() / 255.0, bytes[1].to_f32() / 255.0, bytes[2].to_f32() / 255.0))
+}
+
+pub fn parse_value(text: str) -> Option<Value> {
+    if text.starts_with("#") { return rgb(text) }
+    let n = std.num.parse_f64(text) catch { std.Malformed { .. } => return .None }
+    if n.to_f32().is_finite() { .Some(.Float(n.to_f32())) } else { .None }
+}
+
+priv struct Source {
+    path: str
+    lines: Map<str, u64>
+    offset: u64 = 0
+    line: u64 = 1
+}
+
+priv fn Source.mark(mut src: Source, bytes: [u8], pos: u64, key: str) {
+    while src.offset < pos {
+        if bytes[src.offset] == '\n' { src.line += 1 }
+        src.offset += 1
+    }
+    if !src.lines.contains(key) { src.lines.insert(key.clone(), src.line) }
+}
+
+priv fn Source.entry(mut src: Source, bytes: [u8], prefix: str, keys: [toml.KeySegment], value: toml.CstValue) {
+    let key = prefix.clone()
+    for part in keys {
+        if !key.is_empty() { key.push(".") }
+        key.push(part.name)
+        src.mark(bytes, part.span.start, key)
+    }
+    if value is .InlineTable { table } {
+        for e in table.entries { src.entry(bytes, key, e.keys, e.value) }
+    } else if key == "view" && value is .Array { arr } {
+        for i in 0..arr.items.len() {
+            let item = "view[$i]"
+            src.mark(bytes, arr.items[i].value_span.start, item)
+            if arr.items[i].value is .InlineTable { table } {
+                for e in table.entries { src.entry(bytes, item, e.keys, e.value) }
+            }
+        }
+    }
+}
+
+priv fn locations(path: str, bytes: [u8]) -> Source fails { toml.Error } {
+    let doc = toml.parse_cst_bytes_with(bytes, .V1_1)?
+    let src = Source { path: path.clone(), lines: Map.new() }
+    for section in doc.sections {
+        let prefix = ""
+        for part in section.addr {
+            if !prefix.is_empty() { prefix.push(".") }
+            prefix.push(part.key)
+            src.mark(bytes, section.header_line_span.start, prefix)
+            if part.aot_index is .Some(i) {
+                prefix.push("[$i]")
+                src.mark(bytes, section.header_line_span.start, prefix)
+            }
+        }
+        for item in section.items {
+            if item is .Entry { entry } { src.entry(bytes, prefix, entry.keys, entry.value) }
+        }
+    }
+    src
+}
+
+priv fn Source.at(src: Source, key: str) -> u64 { src.lines.lookup(key) ?? 1 }
+
+priv fn Source.error(src: Source, key: str, reason: str) -> Error {
+    Error { message: "${src.path}:${src.at(key)}: $key: $reason" }
+}
+
+priv fn text(value: toml.Value) -> Option<str> {
+    let .Str { v } = value else { return .None }
+    if v.trim().is_empty() || v.contains("\0") { return .None }
+    .Some(v.clone())
+}
+
+priv fn number(value: toml.Value) -> Option<f32> {
+    let n = match value {
+        .Int { v } => v.to_f32()
+        .Float { v } => v.to_f32()
+        _ => return .None
+    }
+    if n.is_finite() { .Some(n) } else { .None }
+}
+
+priv fn uniform(name: str) -> bool {
+    if name.is_empty() || name.starts_with("gl_") || name.contains("__") { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c == '_' || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') { continue }
+        if i == 0 || c < '0' || c > '9' { return false }
+    }
+    true
+}
+
+priv fn params(src: Source, prefix: str, value: toml.Value) -> Vec<Param> fails { Error } {
+    let .Table { entries } = value else { fail src.error(prefix, "expected a table of shader parameters") }
+    let values: Vec<Param> = []
+    for e in entries {
+        let key = "$prefix.${e.key}"
+        if !uniform(e.key) { fail src.error(key, "expected a GLSL uniform name") }
+        let parsed = if e.value is .Str { v } { rgb(v) } else { number(e.value).map { move n => Value.Float(n) } }
+        let .Some(p) = parsed else { fail src.error(key, "expected a finite number or \"#RRGGBB\"") }
+        values.push(Param { name: e.key.clone(), value: p, line: src.at(key) })
+    }
+    values
+}
+
+priv fn parse_view(src: Source, index: u64, value: toml.Value) -> View fails { Error } {
+    let prefix = "view[$index]"
+    let .Table { entries } = value else { fail src.error(prefix, "expected a [[view]] table") }
+    let v = View {
+        name: "", shader: "", source: "", width: -1, height: -1, line: src.at(prefix), params: []
+        settings: otorama.spectrum.Settings { attack_ms: 8.0, release_ms: 230.0, gain_db: 0.0, tilt_db: 3.0 }
+    }
+    for e in entries {
+        let key = "$prefix.${e.key}"
+        match e.key {
+            "name" | "output" | "shader" | "layer" | "anchor" => {
+                let .Some(s) = text(e.value) else { fail src.error(key, "expected a nonempty string without NUL") }
+                match e.key {
+                    "name" => v.name = s
+                    "output" => v.output = s
+                    "shader" => {
+                        if s.starts_with("/") { fail src.error(key, "expected a path relative to the scene file") }
+                        v.shader = std.path.join(std.path.parent(src.path) ?? "", s)
+                    }
+                    "layer" => v.layer = match s {
+                        "background" => 0
+                        "bottom" => 1
+                        "top" => 2
+                        "overlay" => 3
+                        _ => fail src.error(key, "expected background, bottom, top or overlay")
+                    }
+                    _ => match s {
+                        "top-left" | "top-right" | "bottom-left" | "bottom-right" |
+                        "top" | "bottom" | "left" | "right" | "center" => v.anchor = s
+                        _ => fail src.error(key, "expected a corner (e.g. top-left), edge or center")
+                    }
+                }
+            }
+            "x" | "y" | "width" | "height" => {
+                let min: i64 = if e.key == "x" || e.key == "y" { -1_000_000 } else { 0 }
+                let .Int { v: n } = e.value else { fail src.error(key, "expected whole pixels") }
+                if n < min || n > 1_000_000 { fail src.error(key, "expected $min..1000000 pixels") }
+                match e.key {
+                    "x" => v.x = n.to_i32()
+                    "y" => v.y = n.to_i32()
+                    "width" => v.width = n.to_i32()
+                    _ => v.height = n.to_i32()
+                }
+            }
+            "attack_ms" | "release_ms" | "gain_db" | "tilt_db" => {
+                let .Some(n) = number(e.value) else { fail src.error(key, "expected a finite number") }
+                if e.key == "attack_ms" || e.key == "release_ms" {
+                    if n < 0.0 || n > 60_000.0 { fail src.error(key, "expected 0..60000 ms") }
+                    if e.key == "attack_ms" { v.settings.attack_ms = n } else { v.settings.release_ms = n }
+                } else {
+                    if n < -120.0 || n > 120.0 { fail src.error(key, "expected -120..120 dB") }
+                    if e.key == "gain_db" { v.settings.gain_db = n } else { v.settings.tilt_db = n }
+                }
+            }
+            "params" => v.params = params(src, key, e.value)?
+            _ => fail src.error(key, "unknown view setting; put shader inputs under [view.params]")
+        }
+    }
+    if v.name.is_empty() { fail src.error(prefix, "expected name = \"...\"") }
+    if v.shader.is_empty() { fail src.error(prefix, "expected shader = \"file.frag\"") }
+    if v.width < 0 || v.height < 0 { fail src.error(prefix, "expected both width and height in pixels") }
+    if v.width == 0 && v.anchor != "top" && v.anchor != "bottom" {
+        fail src.error("$prefix.width", "expected positive width; only top and bottom stretch horizontally")
+    }
+    if v.height == 0 && v.anchor != "left" && v.anchor != "right" {
+        fail src.error("$prefix.height", "expected positive height; only left and right stretch vertically")
+    }
+    v
+}
+
+priv fn parse(path: str, bytes: [u8]) -> Scene fails { Error } {
+    let (doc, src) = try {
+        (toml.parse_bytes(bytes)?, locations(path, bytes)?)
+    } catch {
+        toml.Error { line, col, msg, .. } => fail Error { message: "$path:$line:$col: $msg" }
+    }
+    if doc.get_int("version") != .Some(1) { fail src.error("version", "expected version = 1") }
+    let scene = Scene { delays: Map.new(), views: [] }
+    let .Table { entries } = doc else { fail src.error("scene", "expected a TOML document") }
+    for e in entries {
+        match e.key {
+            "version" => continue
+            "target" => {
+                let .Str { v } = e.value else { fail src.error("target", "expected a sink name or \"\"") }
+                if v.contains("\0") { fail src.error("target", "expected a sink name without NUL") }
+                scene.target = v.clone()
+            }
+            "delay_ms" => {
+                let .Table { entries: delays } = e.value else { fail src.error("delay_ms", "expected a table of sink delays") }
+                for d in delays {
+                    let key = "delay_ms.${d.key}"
+                    if d.key.trim().is_empty() || d.key.contains("\0") { fail src.error(key, "expected a sink name") }
+                    let .Int { v } = d.value else { fail src.error(key, "expected whole milliseconds; quote sink names containing dots") }
+                    if v < 0 || v > 750 { fail src.error(key, "expected 0..750 ms") }
+                    scene.delays.insert(d.key.clone(), v.to_u64())
+                }
+            }
+            "view" => {
+                let .Array { items } = e.value else { fail src.error("view", "expected [[view]] tables") }
+                if items.len() > 128 { fail src.error("view", "expected at most 128 views") }
+                let names: Set<str> = Set.new()
+                for i in 0..items.len() {
+                    let v = parse_view(src, i, items[i])?
+                    if !names.insert(v.name.clone()) { fail src.error("view[$i].name", "expected a unique name; '${v.name}' already exists") }
+                    scene.views.push(move v)
+                }
+            }
+            _ => fail src.error(e.key, "expected version, target, [delay_ms] or [[view]]")
+        }
+    }
+    if scene.views.is_empty() { fail src.error("view", "expected at least one [[view]]") }
+    scene
+}
