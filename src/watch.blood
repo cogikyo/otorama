@@ -1,7 +1,8 @@
 namespace otorama.config
 
 priv const SELF: u32 = 0x400 | 0x800
-priv const CHILDREN: u32 = 0x02 | 0x04 | 0x08 | 0x40 | 0x80 | 0x100 | 0x200
+priv const CHILDREN: u32 = 0x04 | 0x08 | 0x40 | 0x80 | 0x100 | 0x200
+priv const INVALIDATED: u32 = SELF | 0x2000 | 0x4000 | 0x8000
 priv const ONLY_DIR: u32 = 0x01000000
 priv const MASK_ADD: u32 = 0x20000000
 priv const DEBOUNCE_NS: u64 = 40_000_000
@@ -34,9 +35,11 @@ priv fn Watch.changed(w: Watch, events: [u8]) -> bool {
     let at: u64 = 0
     while at + 16 <= events.len() {
         let wd = std.bytes.load_i32_le(events, at)
+        let mask = std.bytes.load_u32_le(events, at + 4)
         let size = std.bytes.load_u32_le(events, at + 12).to_u64()
         at += 16
-        if size == 0 || at + size > events.len() { return true }
+        if mask & INVALIDATED != 0 || at + size > events.len() { return true }
+        if size == 0 { continue }
         let end = std.bytes.find_byte(events, at, at + size, 0)
         for f in w.files {
             if wd == f.wd && std.bytes.eq(events[at..end], f.name) { return true }
