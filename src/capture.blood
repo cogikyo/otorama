@@ -36,6 +36,8 @@ priv fn Ring.gap(mut r: Ring, missing: u64) {
 @repr(C) @derive(Copy)
 priv struct Writer {
     stream: u64
+    sink_id: u32
+    driver: std.ffi.MutPtr<u64>
     main: u64
     ready: u64
     active: std.ffi.MutPtr<u64>
@@ -49,6 +51,22 @@ priv struct Writer {
 pub fn state_changed(data: std.ffi.Ptr<Writer>, _old: i32, state: i32, _error: u64) {
     provide { std.Unsafe } {
         if state == 3 { data.read().resumed.write(true) }
+    }
+}
+
+@c_fn("otorama_capture_io")
+pub fn io_changed(data: std.ffi.Ptr<Writer>, kind: u32, area: Option<std.ffi.Ptr<u32>>, size: u32) {
+    let position: u32 = 7
+    if kind != position { return }
+    provide { PipeWire, std.Unsafe } {
+        let w = data.read()
+        let driver: u64 = 0
+        if area is .Some(clock) && size >= 8 {
+            let id = clock.read_at(1)
+            let stream_id = PipeWire.node_id(w.stream)
+            if stream_id != std.u32.MAX && id != std.u32.MAX && id != stream_id { driver = id.to_u64() }
+        }
+        let _ = PipeWire.exchange(w.driver, driver, RELEASE)
     }
 }
 
@@ -75,7 +93,8 @@ priv fn header_flags(b: SpaBuffer) -> u32 needs { std.Unsafe } {
 
 priv fn Writer.append(w: Writer, mut ring: Ring, bank: u64, buffer: Buffer) needs { PipeWire, std.Unsafe } {
     let now = Clock {}
-    if PipeWire.time(w.stream, mut now, std.mem.size_of<Clock>()) == 0 {
+    let timed = PipeWire.time(w.stream, mut now, std.mem.size_of<Clock>()) == 0
+    if timed {
         let missing = missing_frames(now, w.clock.read())
         if missing > 0 { ring.gap(missing) }
         w.clock.write(now)
@@ -102,7 +121,14 @@ priv fn Writer.append(w: Writer, mut ring: Ring, bank: u64, buffer: Buffer) need
         ring.gap(count)
         return
     }
-    ring.end_ns = if buffer.time != 0 { buffer.time } else { std.perf.now_ns() }
+    let driver = PipeWire.load(w.driver, ACQUIRE)
+    ring.end_ns = if buffer.time == 0 {
+        std.perf.now_ns()
+    } else if timed && now.delay == 0 && driver != 0 && driver != w.sink_id.to_u64() {
+        buffer.time.saturating_add(count * 1000000000 / 48000)
+    } else {
+        buffer.time
+    }
     let capacity = plane.capacity.to_u64() / 8
     let skip = count.saturating_sub(FRAMES)
     let pos = (offset.to_u64() / 8 + skip) % capacity
@@ -311,6 +337,7 @@ pub linear struct Monitor {
     priv stream_events: std.ffi.MutPtr<StreamEvents>
     priv format: std.ffi.MutPtr<Format>
     priv writer: std.ffi.MutPtr<Writer>
+    priv driver: std.ffi.MutPtr<u64>
     priv clock: std.ffi.MutPtr<Clock>
     priv resumed: std.ffi.MutPtr<bool>
     priv active: std.ffi.MutPtr<u64>
@@ -346,10 +373,11 @@ pub fn open(target: str) -> Monitor needs { PipeWire, std.Unsafe } fails { Error
     let meta_events = allocate<MetadataEvents>(mut memory, 1)?
     meta_events.write(MetadataEvents { property: PipeWire.on_property() })
     let stream_events = allocate<StreamEvents>(mut memory, 1)?
-    stream_events.write(StreamEvents { state_changed: PipeWire.on_state(), process: PipeWire.on_process() })
+    stream_events.write(StreamEvents { state_changed: PipeWire.on_state(), io_changed: PipeWire.on_io(), process: PipeWire.on_process() })
     let format = allocate<Format>(mut memory, 1)?
     format.write(Format {})
     let writer = allocate<Writer>(mut memory, 1)?
+    let driver = allocate<u64>(mut memory, 1)?
     let clock = allocate<Clock>(mut memory, 1)?
     let resumed = allocate<bool>(mut memory, 1)?
     let active = allocate<u64>(mut memory, 1)?
@@ -381,7 +409,7 @@ pub fn open(target: str) -> Monitor needs { PipeWire, std.Unsafe } fails { Error
     if PipeWire.on_registry(registry, hooks.add(1), registry_events, graph) < 0 { fail .Registry }
     Monitor {
         target: target.clone(), poll_fd, main, ready, context, core, registry
-        graph, hooks, meta_events, stream_events, format, writer, clock, resumed, active, rings, samples, memory
+        graph, hooks, meta_events, stream_events, format, writer, driver, clock, resumed, active, rings, samples, memory
     }
 }
 
@@ -430,9 +458,10 @@ priv fn Monitor.start(mut m: Monitor, mut g: Graph, sink: Sink) needs { PipeWire
     if stream == 0 { fail .Stream }
     errdefer PipeWire.destroy_stream(stream)
     m.clock.write(Clock {})
+    let _ = PipeWire.exchange(m.driver, 0, RELEASE)
     m.writer.write(Writer {
-        stream, main: m.main, ready: m.ready, active: m.active, rings: m.rings, samples: m.samples
-        clock: m.clock, resumed: m.resumed
+        stream, sink_id: sink.id, driver: m.driver, main: m.main, ready: m.ready, active: m.active
+        rings: m.rings, samples: m.samples, clock: m.clock, resumed: m.resumed
     })
     PipeWire.on_stream(stream, m.hooks.add(3), m.stream_events, m.writer)
     let autoconnect: u32 = 1

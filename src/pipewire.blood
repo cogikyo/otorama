@@ -44,6 +44,8 @@ pub extern service PipeWire {
     fn on_property() -> std.ffi.CFn<fn(std.ffi.MutPtr<Graph>, u32, u64, u64, Option<std.ffi.Ptr<u8>>) -> i32>
     @c_symbol("otorama_capture_state")
     fn on_state() -> std.ffi.CFn<fn(std.ffi.Ptr<Writer>, i32, i32, u64) -> ()>
+    @c_symbol("otorama_capture_io")
+    fn on_io() -> std.ffi.CFn<fn(std.ffi.Ptr<Writer>, u32, Option<std.ffi.Ptr<u32>>, u32) -> ()>
     @c_symbol("otorama_capture_process")
     fn on_process() -> std.ffi.CFn<fn(std.ffi.Ptr<Writer>) -> ()>
     @c_symbol("otorama_capture_ready")
@@ -93,7 +95,7 @@ priv struct StreamEvents {
     destroy: u64 = 0
     state_changed: std.ffi.CFn<fn(std.ffi.Ptr<Writer>, i32, i32, u64) -> ()>
     control_info: u64 = 0
-    io_changed: u64 = 0
+    io_changed: std.ffi.CFn<fn(std.ffi.Ptr<Writer>, u32, Option<std.ffi.Ptr<u32>>, u32) -> ()>
     param_changed: u64 = 0
     add_buffer: u64 = 0
     remove_buffer: u64 = 0
