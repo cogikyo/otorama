@@ -6,6 +6,8 @@ pub struct Settings {
     pub release_ms: f32 = 230.0
     pub gain_db: f32 = 0.0
     pub tilt_db: f32 = 3.0
+    pub smooth: f32 = 0.0
+    pub auto_gain: bool = false
 }
 
 @derive(Copy)
@@ -78,16 +80,35 @@ priv fn Motion.pulse(m: Motion, at: u64) -> f32 {
     std.f32.max(0.0, m.strength - elapsed(at, m.hit_ns) / 120.0)
 }
 
+priv fn Motion.level(m: Motion, f: Frame, i: u64, gain: f32, tilt: f32) -> f32 {
+    if f.db[i] <= -120.0 { return 0.0 }
+    let db = f.db[i] + gain + tilt * m.octaves[i / 2]
+    std.f32.clamp((db + 85.0) / 65.0, 0.0, 1.0)
+}
+
 priv fn Motion.advance(mut m: Motion, f: Frame, settings: Settings) {
     let hop = 1000.0 * HOP.to_f32() / RATE.to_f32()
     let gap = elapsed(f.at, m.last)
     let attack = if settings.attack_ms > 0.0 { 1.0 - audio.fast_exp(-hop / settings.attack_ms) } else { 1.0 }
+    let gain = settings.gain_db + (if settings.auto_gain { f.correction } else { 0.0 })
     for i in 0..m.bars.len() {
         if m.last > 0 && gap > 2.0 * hop {
             m.bars[i].advance(0.0, gap - hop, 0.0, settings.release_ms)
         }
-        let db = f.db[i] + settings.gain_db + settings.tilt_db * m.octaves[i / 2]
-        let target = if f.db[i] > -120.0 { std.f32.clamp((db + 85.0) / 65.0, 0.0, 1.0) } else { 0.0 }
+        let target = m.level(f, i, gain, settings.tilt_db)
+        if settings.smooth > 0.0 {
+            let sum = 2.0 * target
+            let weight: f32 = 2.0
+            if i >= 2 {
+                sum += m.level(f, i - 2, gain, settings.tilt_db)
+                weight += 1.0
+            }
+            if i + 2 < m.bars.len() {
+                sum += m.level(f, i + 2, gain, settings.tilt_db)
+                weight += 1.0
+            }
+            target = std.f32.lerp(target, sum / weight, settings.smooth)
+        }
         m.bars[i].advance(target, hop, attack, settings.release_ms)
     }
     m.last = f.at
