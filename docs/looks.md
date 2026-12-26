@@ -11,19 +11,20 @@ Left is an empty desktop. Right is the same look making room for windows.
 
 ## Start the preview
 
-The studio plays a song file through your look and writes a short video.
-It isn't in this repository yet. On Cullyn's machine, run it from `/tmp/opencode/otorama/lab`:
+The [studio](../studio/README.md) plays a song file through your look and writes a short video.
+Check its README for what to install, then run this from the repository root:
 
 ```bash
-cd /tmp/opencode/otorama/lab
-./render new my-look
-./render my-look ~/song.flac --start 30 --watch --windows empty
+./studio/render new my-look
+./studio/render my-look song.flac --start 30 --watch --windows empty
 ```
 
-Use any song FFmpeg can read, and pick a `--start` second where it gets going.
+Your look is now in `examples/looks/my-look/`.
+Replace `song.flac` with any song FFmpeg can read, and pick a `--start` second where it gets going.
 When it prints `Preview:`, open `out/my-look.mp4`.
 Leave the command running. It renders three new seconds each time you save, so reopen the video to see the change.
-Without the studio, [put the look on your desktop](#put-it-on-your-desktop) now and watch it change there.
+Without the studio, copy `examples/looks/line` to `examples/looks/my-look` and [put it on your desktop](#put-it-on-your-desktop) now.
+Leave out `[stage.params]` until step 3 adds `reach`.
 
 A mistake can't break anything.
 The old preview stays, and the terminal names the file and line, such as `main.frag:11(16): error: no function with name 'exxp'`.
@@ -141,7 +142,7 @@ Read the window positions and keep the line inside them.
 Stop the preview with Ctrl+C and start it again with practice windows that move, close and leave:
 
 ```bash
-./render my-look ~/song.flac --watch --windows tiled --length 8
+./studio/render my-look song.flac --watch --windows tiled --length 8
 ```
 
 The windows follow song time, so leave out `--start` to see the whole sequence.
@@ -341,7 +342,7 @@ void main() {
   - The default `glow` is 0.4, which suits a few small lights better than long lines.
 - **Alpha is shade.** 0 leaves the wallpaper alone and 1 hides it.
   - Light can't show up on a white wallpaper, so a little shade keeps the look visible there.
-  - Check with `--wallpaper light` and `--wallpaper dark`.
+  - The preview's wallpaper is dark, so check with `--wallpaper light` too.
 - **`curve`** rounds off the corners between bands.
 - **`slope`** keeps the line equally thick where it runs sideways.
 
@@ -378,20 +379,8 @@ A kept frame doesn't follow windows until the music starts again.
 
 ## Put it on your desktop
 
-Otorama looks for a `looks` folder beside its scene file, so copy yours into place:
-
-```text
-my-scene/
-├── scene.toml
-└── looks/
-    └── my-look/
-        ├── look.toml
-        ├── main.frag
-        ├── state.glsl
-        └── step.comp
-```
-
-**`scene.toml`**
+Otorama looks for a `looks` folder beside its scene file.
+Your look is already in `examples/looks/`, so save this as `examples/my-scene.toml`:
 
 ```toml
 version = 2
@@ -404,7 +393,8 @@ look = "my-look"
 reach = 0.2
 ```
 
-From an [Otorama checkout you've built](../README.md#run-an-example), run `./otorama --config ~/my-scene/scene.toml`.
+From an [Otorama checkout you've built](../README.md#run-an-example), run `./otorama --config examples/my-scene.toml`.
+To keep your scene somewhere else, move the look with it, into a `looks` folder beside the scene file.
 
 Looks need OpenGL 4.3, and window positions come from Hyprland.
 Saving a file in the look updates the desktop, and a bad edit leaves the last good version running.
@@ -413,12 +403,13 @@ Add `output = "DP-1"` to the stage to choose one screen.
 
 If the picture runs early on your speakers, [set a delay](../README.md#match-the-picture-to-playback).
 A delay also lets Otorama hear ahead: from about 160 ms, `uGlide` becomes smoother and follows the sound without lag.
-Preview that with `--ahead 381`, the setting for Cullyn's TV.
+Preview that with a value such as `--ahead 381`, which suits one TV with a long audio delay.
 
 ## What makes a look good
 
 **Compose for the gaps first.**
-With windows tiled at 4K, Cullyn sees 124 pixels on the left, 90 on the right, 85 at the top, 27 at the bottom and 20 between windows.
+Tiled windows leave very little showing.
+One 4K desktop, for example, has 124 pixels free on the left, 90 on the right, 85 at the top, 27 at the bottom and 20 between windows.
 That's about a tenth of the screen, and it's where the look spends most of its day.
 Make it beautiful there, then let an empty desktop show the same object at full size in the same place.
 
@@ -449,6 +440,11 @@ If the picture is only good at full volume, work on the still frame before addin
 - **[`corona`](../examples/looks/corona/)** shows how far this goes, with thousands of light strands that wrap around your windows.
 - **[Look format](look-format.md)** lists every setting, input and limit.
 
-To see what your look costs at 4K, run `./render my-look ~/song.flac --length 4 --windows empty --paced`.
-The one you just built takes about 1.3 ms per frame on the Radeon 8060S in Cullyn's machine, out of the 16.7 ms available at 60 Hz.
+To see what your look costs at 4K, run:
+
+```bash
+./studio/render my-look song.flac --length 4 --windows empty --paced
+```
+
+The one you just built takes about 1 ms per frame on a Radeon 8060S integrated GPU, out of the 16.7 ms available at 60 Hz.
 If yours is too slow, `scale = 0.5` in `look.toml` draws a quarter of the pixels and enlarges the result.

@@ -358,7 +358,7 @@ If the GPU context is lost, Otorama turns off the look that caused it and rebuil
 
 You don't need this section to write a look.
 It fixes the numbers so the studio and Otorama agree.
-“Studio” files here live in the studio folder, which isn't in this repository yet.
+Studio files named here are in [`studio/`](../studio/).
 Paths starting `3d0fd59:` are files in that commit.
 
 ### Clocks
