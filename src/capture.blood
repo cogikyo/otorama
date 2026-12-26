@@ -46,19 +46,21 @@ priv struct Writer {
 priv fn Writer.stamp(mut w: Writer, mut ring: Ring, end_ns: u64, count: u64) needs { PipeWire } {
     let now = Clock {}
     let timed = PipeWire.time(w.stream, mut now, std.mem.size_of<Clock>()) == 0
-    if w.previous == 0 || !timed || now.denom != w.clock.denom || now.num != w.clock.num {
+    if w.previous == 0 || !timed || now.size != w.clock.size ||
+       now.denom != w.clock.denom || now.num != w.clock.num {
         ring.gap(0)
     } else {
         let step = now.ticks.saturating_sub(w.clock.ticks)
-        if now.num == 1 && now.denom == 48000 && step != w.previous {
-            ring.gap(step.saturating_sub(w.previous))
+        if now.size != 0 && step != now.size {
+            let missing = if now.num == 1 && now.denom == 48000 { step.saturating_sub(now.size) } else { 0 }
+            ring.gap(missing)
         } else if now.now <= w.clock.now || now.now - w.clock.now > (w.previous * 1000000000 / 48000 + 2000000).to_i64() {
             ring.gap(0)
         }
     }
     w.previous = count
     w.clock = now
-    ring.batch.end_ns = end_ns
+    ring.batch.end_ns = if end_ns != 0 { end_ns } else { std.perf.now_ns() }
 }
 
 priv fn header_flags(b: SpaBuffer) -> u32 needs { std.Unsafe } {
