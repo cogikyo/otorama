@@ -1,0 +1,11 @@
+#!/bin/sh
+if ! command -v uv >/dev/null; then
+    echo 'Install uv to run the studio: https://docs.astral.sh/uv/' >&2
+    exit 1
+fi
+export PYTHONDONTWRITEBYTECODE=1
+exec uv run --no-project --python 3.13 \
+    --with moderngl==5.12.0 --with glcontext==3.0.0 \
+    --with numpy==2.5.5 --with pillow==13.0.0 \
+    --with tree-sitter==0.25.2 --with tree-sitter-toml==0.7.0 \
+    python "$(dirname "$0")/studio.py" "$@"

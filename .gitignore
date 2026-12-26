@@ -1,2 +1,4 @@
 /.blood/
 /otorama
+/out/
+__pycache__/
