@@ -308,8 +308,11 @@ The studio knows the animation in advance and reports the scripted opacity inste
 
 ### Album colors
 
-`vec3 uAlbum[5]` holds five sRGB colors from 0 to 1, taken from `album0` to `album4` in the scene's colors or palette file.
-If any is missing, all five fall back to `#11152d`, `#455ab6`, `#9a8bee`, `#f29372` and `#ffe0bb`.
+`vec3 uAlbum[5]` holds five sRGB colors with components from 0 to 1.
+Otorama and the studio sort them by OKLab lightness, from `uAlbum[0]` (darkest) to `uAlbum[4]` (lightest), including colors from `--cover`.
+
+Set `album0` through `album4` in the scene's colors or palette file in any order.
+If any is missing, all five fall back to `#11152d`, `#455ab6`, `#55b4b0`, `#f29372` and `#ffe0bb`.
 
 ## Output and finish
 
@@ -349,7 +352,8 @@ Put `#include "path"` on its own line, with a path from the look's root, to shar
 Includes are expanded before the preprocessor runs, and cycles are errors.
 Use exactly one built-in header per shader, and don't write `#extension` or `#line`. Comments are ignored for these checks.
 
-Shader errors give a file and line, counted from 1, with the list, pass index, shader stage and driver log.
+Shader errors give a file and line, counted from 1, with the list, pass index and shader stage.
+For compiler errors, Otorama shows the driver log unless it can explain the problem directly.
 For errors without a shader location, check the entry in `look.toml`.
 
 Otorama watches the manifest, shaders, includes and data files, including files that are replaced.

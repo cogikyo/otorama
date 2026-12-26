@@ -36,6 +36,7 @@ priv struct Host {
     hidden: bool
     unmap: Option<Fence> = .None
     panes: Vec<Pane> = []
+    missing: Vec<str> = []
     engine: otorama.spectrum.Engine
     analysis: otorama.spectrum.Analysis
     inputs: u32 = 0
@@ -62,7 +63,17 @@ priv fn clear(r: otorama.render.Renderer, move panes: Vec<Pane>) needs { Wl, oto
     for pane in move panes { dispose(r, move pane) }
 }
 
-priv fn reconcile(mut h: Host) needs { Wl, otorama.render.Egl, otorama.render.Gl, std.Unsafe } fails { DisplayError } {
+priv fn reconcile(mut h: Host) needs { Wl, otorama.render.Egl, otorama.render.Gl, std.Unsafe, std.sys.Stdio } fails { DisplayError } {
+    if !h.display.screens.is_empty() || h.display.globals.read().outputs == 0 {
+        let connected = h.display.screens.map { screen => screen.name.clone() }
+        let missing = h.scene.missing(connected)
+        for name in missing {
+            if h.missing.contains(name) { continue }
+            let names = if connected.is_empty() { "none" } else { std.text.join(connected, ", ") }
+            std.sys.Stdio.eprintln("otorama: warning: outputs.$name matches no screen; connected screens: $names")
+        }
+        h.missing = move missing
+    }
     let old = std.mem.take(mut h.panes)
     defer clear(h.renderer, move old)
     h.inputs = 0
@@ -264,7 +275,7 @@ priv fn command(mut h: Host, move request: otorama.control.Request, compiling: b
                     return
                 }
             }
-            h.server.list(id, names)
+            h.server.list(id, std.text.join(names, "\n"))
             return
         }
         .Show => {

@@ -79,7 +79,7 @@ priv fn checked(src: Source, key: str, value: toml.Value, min: i64, max: i64) ->
 
 priv fn factor(src: Source, key: str, value: toml.Value) -> f32 fails { Error } {
     if number(value) is .Some(v) && v > 0.0 && v <= 1.0 { return v }
-    fail src.error(key, "expected scale above zero through one")
+    fail src.error(key, "expected a number above zero through one")
 }
 
 priv fn pair(src: Source, key: str, value: toml.Value) -> [i32; 2] fails { Error } {
@@ -203,7 +203,7 @@ priv fn parse_pass(mut f: Folder, mut w: Watch, look: Look, src: Source, key: st
     move p
 }
 
-priv fn manifest(mut w: Watch, move f: Folder, id: str, overrides: Vec<Param>, scene: str) -> Look needs { Files } fails { Error } {
+priv fn manifest(mut w: Watch, move f: Folder, id: str) -> Look needs { Files } fails { Error } {
     let data = f.read(mut w,"look.toml", 65536)?
     let path = "${f.root}/look.toml"
     let doc = toml.parse_bytes_with(data, .V1_0) catch { toml.Error { line, col, msg, .. } => fail Error { message: "$path:$line:$col: $msg" } }
@@ -227,7 +227,7 @@ priv fn manifest(mut w: Watch, move f: Folder, id: str, overrides: Vec<Param>, s
             "scale" => look.scale = factor(src, e.key, e.value)?
             "settle_s" => {
                 let n = number(e.value) ?? -1.0
-                if n < 0.0 || n > 10.0 { fail src.error(e.key,"expected seconds in 0..10") }
+                if n < 0.0 || n > 10.0 { fail src.error(e.key,"expected a number of seconds in 0..10") }
                 look.settle = (n.to_f64() * 1.0e9).to_u64()
             }
             "still" => look.keep = match text(e.value) ?? "" {
@@ -242,7 +242,7 @@ priv fn manifest(mut w: Watch, move f: Folder, id: str, overrides: Vec<Param>, s
             }
             "glow" => {
                 look.glow = number(e.value) ?? -1.0
-                if look.glow < 0.0 || look.glow > 4.0 { fail src.error(e.key,"expected gain in 0..4") }
+                if look.glow < 0.0 || look.glow > 4.0 { fail src.error(e.key,"expected a number in 0..4") }
             }
             "params" | "textures" | "buffers" => {
                 let .Table { entries: fields } = e.value else { fail src.error(e.key,"expected name table") }
@@ -252,7 +252,14 @@ priv fn manifest(mut w: Watch, move f: Folder, id: str, overrides: Vec<Param>, s
                     if !uniform(name) || !names.insert(name.clone()) {
                         fail src.error(k,"duplicate, reserved or invalid name")
                     }
-                    if e.key == "textures" {
+                    if e.key == "params" {
+                        if fields.len() > 64 { fail src.error(e.key,"at most 64 parameters") }
+                        let value = match field.value {
+                            .Str { v } => rgb(v) ?? fail src.error(k, "use \"#RRGGBB\" for colors")
+                            _ => Value.Float(number(field.value) ?? fail src.error(k, "expected a finite number or \"#RRGGBB\""))
+                        }
+                        look.params.push(Param { name: name.clone(), value, line: src.at(k) })
+                    } else if e.key == "textures" {
                         if look.textures.len() >= 16 { fail src.error(k,"at most 16 textures") }
                         look.textures.push(texture(mut f, mut w, src, name, field.value)?)
                     } else if e.key == "buffers" {
@@ -270,10 +277,6 @@ priv fn manifest(mut w: Watch, move f: Folder, id: str, overrides: Vec<Param>, s
                         look.buffers.push(move b)
                     }
                 }
-                if e.key == "params" {
-                    if fields.len() > 64 { fail src.error(e.key,"at most 64 parameters") }
-                    look.params = params(src,"params", e.value, Map.new())?
-                }
             }
             "step" | "init" | "draw" => continue
             _ => fail src.error(e.key, "unknown look setting")
@@ -284,11 +287,6 @@ priv fn manifest(mut w: Watch, move f: Folder, id: str, overrides: Vec<Param>, s
     for p in look.params {
         let ty = if p.value is .Float(_) { "float" } else { "vec3" }
         f.header.push("uniform $ty ${p.name};\n")
-    }
-    for param in overrides {
-        let .Some(i) = look.params.find_index({ p => p.name == param.name }) else { fail Error { message: "$scene:${param.line}: unknown override $id.${param.name}" } }
-        if (param.value is .Float(_)) != (look.params[i].value is .Float(_)) { fail Error { message: "$scene:${param.line}: override type mismatch for $id.${param.name}" } }
-        look.params[i].value = param.value
     }
     let lists: [str; 3] = ["init","step","draw"]
     for list in lists {

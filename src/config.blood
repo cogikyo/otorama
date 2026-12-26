@@ -17,6 +17,14 @@ pub fn Scene.index(s: Scene, output: str) -> Option<u64> {
     s.looks.find_index({ look => look.id == id })
 }
 
+pub fn Scene.missing(s: Scene, connected: Vec<str>) -> Vec<str> {
+    let missing: Vec<str> = []
+    for name in s.outputs.keys_view() {
+        if name != "*" && !connected.contains(name) { missing.push(name.clone()) }
+    }
+    move missing
+}
+
 pub struct Library {
     pub scene: str
     pub optional: bool
@@ -34,7 +42,7 @@ priv fn Library.roots(lib: Library) -> Vec<str> {
     if local == shared { [shared] } else { [local, shared] }
 }
 
-pub fn Library.list(lib: Library) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn Library.list(lib: Library) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
     let ids: Vec<str> = []
     for dir in lib.roots() {
         if !std.sys.Fs.exists(dir)? { continue }
@@ -46,7 +54,7 @@ pub fn Library.list(lib: Library) -> str needs { std.sys.Fs } fails { std.sys.Io
         }
     }
     ids.sort()
-    std.text.join(ids, "\n")
+    move ids
 }
 
 pub struct Param { pub name: str, pub value: Value, pub line: u64 }
@@ -54,18 +62,23 @@ pub struct Param { pub name: str, pub value: Value, pub line: u64 }
 @derive(Copy, Eq)
 pub enum Value { Float(f32), Rgb(f32, f32, f32) }
 
-pub fn Scene.set(mut s: Scene, name: str, param: str, value: Value) fails { Error } {
+priv fn Param.assign(mut p: Param, value: Option<Value>) fails { Error } {
+    if value is .Some(v) && (p.value is .Float(_)) == (v is .Float(_)) {
+        p.value = v
+        return
+    }
+    if p.value is .Float(_) { fail Error { message: "expected a finite number" } }
+    fail Error { message: "expected a color in #RRGGBB format" }
+}
+
+pub fn Scene.set(mut s: Scene, name: str, param: str, value: str) fails { Error } {
     for look in mut s.looks {
         if look.id != name { continue }
         for p in mut look.params {
             if p.name != param { continue }
-            if p.value is .Float(_) && !(value is .Float(_)) {
-                fail Error { message: "$name.$param: expected a number" }
+            p.assign(parse_value(value)) catch {
+                Error { message } => fail Error { message: "$name.$param: $message" }
             }
-            if p.value is .Rgb(_, _, _) && !(value is .Rgb(_, _, _)) {
-                fail Error { message: "$name.$param: expected #RRGGBB" }
-            }
-            p.value = value
             return
         }
         fail Error { message: "$name: unknown parameter '$param'" }
@@ -80,7 +93,41 @@ priv fn rgb(text: str) -> Option<Value> {
     .Some(.Rgb(bytes[0].to_f32() / 255.0, bytes[1].to_f32() / 255.0, bytes[2].to_f32() / 255.0))
 }
 
-pub fn parse_value(text: str) -> Option<Value> {
+@derive(Copy)
+priv struct Swatch { lightness: f64, rgb: [f32; 3] }
+
+priv fn linear(c: f32) -> f64 {
+    let x = c.to_f64()
+    if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).pow(2.4) }
+}
+
+priv fn lightness(r: f64, g: f64, b: f64) -> f64 {
+    let l = (0.4122214708*r + 0.5363325363*g + 0.0514459929*b).cbrt()
+    let m = (0.2119034982*r + 0.6806995451*g + 0.1073969566*b).cbrt()
+    let s = (0.0883024619*r + 0.2817188376*g + 0.6299787005*b).cbrt()
+    0.2104542553*l + 0.7936177850*m - 0.0040720468*s
+}
+
+priv fn album(colors: Map<str, Value>) -> [f32; 15] {
+    let fallback: [str; 5] = ["#11152d", "#455ab6", "#55b4b0", "#f29372", "#ffe0bb"]
+    let complete = true
+    for i in 0..5 { if !colors.contains("album$i") { complete = false } }
+    let swatches: Vec<Swatch> = []
+    for i in 0..5 {
+        let value = if complete { colors.lookup("album$i") } else { rgb(fallback[i]) }
+        if value is .Some(.Rgb(r, g, b)) {
+            swatches.push(Swatch { lightness: lightness(linear(r), linear(g), linear(b)), rgb: [r, g, b] })
+        }
+    }
+    swatches.sort_by { a, b => if a.lightness < b.lightness { .Less } else if a.lightness > b.lightness { .Greater } else { .Equal } }
+    let result: [f32; 15] = [0.0; 15]
+    for i in 0..5 {
+        for j in 0..3 { result[i*3+j] = swatches[i].rgb[j] }
+    }
+    result
+}
+
+priv fn parse_value(text: str) -> Option<Value> {
     if text.starts_with("#") { return rgb(text) }
     let n = std.num.parse_f64(text) catch { std.Malformed { .. } => return .None }
     if n.to_f32().is_finite() { .Some(.Float(n.to_f32())) } else { .None }
@@ -185,24 +232,34 @@ priv fn add_colors(mut colors: Map<str, Value>, src: Source, prefix: str, value:
     }
 }
 
-priv fn params(src: Source, prefix: str, value: toml.Value, colors: Map<str, Value>) -> Vec<Param> fails { Error } {
+priv fn Scene.overrides(mut s: Scene, src: Source, id: str, value: toml.Value, colors: Map<str, Value>) fails { Error } {
+    let prefix = "params.$id"
+    if !valid(id) { fail src.error(prefix, "expected look name") }
     let .Table { entries } = value else { fail src.error(prefix, "expected a table of shader parameters") }
-    let values: Vec<Param> = []
+    let active = s.looks.find_index({ look => look.id == id })
     for e in entries {
         let key = "$prefix.${e.key}"
         if !uniform(e.key) { fail src.error(key, "expected a GLSL uniform name") }
         let parsed: Option<Value> = match e.value {
             .Str { v } if v.starts_with("#") => rgb(v)
-            .Str { v } => {
-                let .Some(color) = colors.lookup(v) else { fail src.error(key, "unknown color '$v'") }
-                .Some(color)
-            }
+            .Str { v } => colors.lookup(v)
             _ => number(e.value).map { move n => Value.Float(n) }
         }
-        let .Some(p) = parsed else { fail src.error(key, "expected a finite number or \"#RRGGBB\"") }
-        values.push(Param { name: e.key.clone(), value: p, line: src.at(key) })
+        if active is .Some(i) {
+            let j = s.looks[i].params.find_index({ p => p.name == e.key }) ?? fail src.error(key, "unknown parameter")
+            s.looks[i].params[j].assign(parsed) catch {
+                Error { message } => {
+                    if parsed.is_none() && e.value is .Str { v } && !v.starts_with("#") && !(s.looks[i].params[j].value is .Float(_)) {
+                        fail src.error(key, "unknown color '$v'; use \"#RRGGBB\" or a name from your palette")
+                    }
+                    fail src.error(key, message)
+                }
+            }
+        } else if parsed.is_none() {
+            if e.value is .Str { v } && !v.starts_with("#") { fail src.error(key, "unknown color '$v'") }
+            fail src.error(key, "expected a finite number or \"#RRGGBB\"")
+        }
     }
-    values
 }
 
 priv fn document(path: str, bytes: [u8]) -> (toml.Value, Source) fails { Error } {
@@ -223,7 +280,11 @@ priv fn Watch.locate(mut w: Watch, lib: Library, id: str) -> str needs { std.sys
         let root = std.path.join(base, id)
         if w.exists("$root/look.toml")? { return root }
     }
-    fail Error { message: "unknown look '$id'; see otorama ctl looks" }
+    let names = lib.list() catch {
+        std.sys.IoError { path, kind } => fail Error { message: "no look called '$id'; cannot list $path: ${kind.message()}" }
+    }
+    let available = if names.is_empty() { "none" } else { std.text.join(names, ", ") }
+    fail Error { message: "no look called '$id'; available looks: $available" }
 }
 
 pub fn Watch.load(mut w: Watch, lib: Library, choice: str) -> Scene needs { Files } fails { Error } {
@@ -239,23 +300,11 @@ pub fn Watch.load(mut w: Watch, lib: Library, choice: str) -> Scene needs { File
         let (palette, origin) = document(file, bytes)?
         add_colors(mut colors, origin, "", palette)?
     }
-    let scene = Scene { choice: choice.clone() }
-    let settings: Map<str, Vec<Param>> = Map.new()
-    let fallback: [str; 5] = ["#11152d", "#455ab6", "#9a8bee", "#f29372", "#ffe0bb"]
-    let complete = true
-    for i in 0..5 { if !colors.contains("album$i") { complete = false } }
-    for i in 0..5 {
-        let swatch = if complete { colors.lookup("album$i") } else { rgb(fallback[i]) }
-        if swatch is .Some(.Rgb(r, g, b)) {
-            scene.album[i*3] = r
-            scene.album[i*3 + 1] = g
-            scene.album[i*3 + 2] = b
-        }
-    }
+    let scene = Scene { choice: choice.clone(), album: album(colors) }
     if doc is .Table { entries } {
         for e in entries {
             match e.key {
-                "colors" | "palette" => continue
+                "colors" | "palette" | "params" => continue
                 "target" => {
                     let .Str { v } = e.value else { fail src.error("target", "expected a sink name or \"\"") }
                     if v.contains("\0") { fail src.error("target", "expected a sink name without NUL") }
@@ -283,14 +332,6 @@ pub fn Watch.load(mut w: Watch, lib: Library, choice: str) -> Scene needs { File
                         scene.outputs.insert(screen.key.clone(), selector(src, key, screen.value, choice)?)
                     }
                 }
-                "params" => {
-                    let .Table { entries: looks } = e.value else { fail src.error("params", "expected settings per look") }
-                    for item in looks {
-                        let key = "params.${item.key}"
-                        if !valid(item.key) { fail src.error(key, "expected look name") }
-                        settings.insert(item.key.clone(), params(src, key, item.value, colors)?)
-                    }
-                }
                 _ => fail src.error(e.key, "unknown scene setting")
             }
         }
@@ -302,10 +343,15 @@ pub fn Watch.load(mut w: Watch, lib: Library, choice: str) -> Scene needs { File
         let id = scene.outputs.lookup(output) ?? continue
         if scene.looks.any({ l => l.id == id }) { continue }
         let root = w.locate(lib, id) catch {
+            Error { message } if !choice.is_empty() => fail Error { message }
             Error { message } => fail src.error(if output == "*" { "look" } else { "outputs.$output" }, message)
         }
         let folder = Folder { root, files: Set.new(), sources: Map.new(), header: inputs.clone(), light: scene.light.clone() }
-        scene.looks.push(manifest(mut w, move folder, id, settings.remove(id) ?? [], path)?)
+        scene.looks.push(manifest(mut w, move folder, id)?)
+    }
+    if doc.get("params") is .Some(params) {
+        let .Table { entries } = params else { fail src.error("params", "expected settings per look") }
+        for e in entries { scene.overrides(src, e.key, e.value, colors)? }
     }
     scene
 }

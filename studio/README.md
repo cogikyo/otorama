@@ -15,6 +15,7 @@ From the repository root, replace `song.flac` with any song FFmpeg can read:
 When you see `Preview:`, open `out/my-look.mp4`.
 Save a change in the look folder, then reopen the video when the next preview finishes.
 A bad edit leaves the last good preview in place. Press Ctrl+C to stop.
+To change options such as `--size` or `--tail`, stop the preview and restart it with the new options.
 
 ## Choose the preview
 
@@ -22,14 +23,14 @@ A bad edit leaves the last good preview in place. Press Ctrl+C to stop.
 For a single clip, give a look name or a path to a folder with `look.toml`:
 
 ```bash
-./studio/render corona song.flac --start 30 --length 5 --size 1920x1080 --video-only
+./studio/render corona song.flac --start 0 --length 5 --size 1920x1080 --video-only
 ```
 
 - `--tail 3` adds three seconds of silence to check how the look comes to rest.
 - `--ahead 381` lets the look hear 381 ms ahead of playback (default 0, maximum 750).
 - `--windows empty` removes the moving windows. `--no-mockups` hides them but keeps their positions.
 - `--wallpaper light` replaces the dark background. You can also give an image path.
-- `--cover art.jpg` takes the five album colors from an image.
+- `--cover art.jpg` takes five [album colors](../docs/look-format.md#album-colors) from an image, darkest first.
 - `--render-node /dev/dri/renderD128` selects a GPU instead of the first usable one.
 
 Without `--watch`, the default is the whole song at 3840×2160 and 60 fps, then a separate 60 Hz replay to measure GPU time.

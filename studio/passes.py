@@ -4,7 +4,7 @@ import moderngl as gl
 from PIL import Image
 
 from device import api, check_context
-from glsl import diagnostic, outputs, preprocess, reflect, storage
+from glsl import diagnostic, outputs, param_error, preprocess, reflect, storage
 from manifest import INPUTS, ROOT, fail
 
 
@@ -88,22 +88,28 @@ class Passes:
             if key not in self.sources:
                 self.sources[key] = preprocess(self.m, spec[k], k, phase, loc, targets)
             shaders[k] = self.sources[key]
+
+        def build(sources):
+            if "comp" in sources:
+                return self.ctx.compute_shader(sources["comp"])
+            return self.ctx.program(
+                vertex_shader=sources.get("vert", (ROOT / "quad.vert").read_text()),
+                fragment_shader=sources["frag"],
+            )
+
         try:
-            if "comp" in spec:
-                p = self.ctx.compute_shader(shaders["comp"])
-                size = (c.c_int * 3)()
-                api.glGetProgramiv(p.glo, 0x8267, size)
-                if not 1 <= size[0] <= 256 or tuple(size[1:]) != (1, 1):
-                    fail(loc, "expected local size (1…256,1,1)")
-                count = size[0] * spec.get("groups", 1)
-            else:
-                p = self.ctx.program(
-                    vertex_shader=shaders.get("vert", (ROOT / "quad.vert").read_text()),
-                    fragment_shader=shaders["frag"],
-                )
-                count = spec.get("vertices", 3) * spec.get("instances", 1)
+            p = build(shaders)
         except gl.Error as e:
+            param_error(self.m, str(e), shaders, build)
             fail(loc, diagnostic(self.m.paths, str(e)))
+        if "comp" in spec:
+            size = (c.c_int * 3)()
+            api.glGetProgramiv(p.glo, 0x8267, size)
+            if not 1 <= size[0] <= 256 or tuple(size[1:]) != (1, 1):
+                fail(loc, "expected local size (1…256,1,1)")
+            count = size[0] * spec.get("groups", 1)
+        else:
+            count = spec.get("vertices", 3) * spec.get("instances", 1)
         for name in p:
             obj = p[name]
             if isinstance(obj, gl.StorageBlock):

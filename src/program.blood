@@ -175,8 +175,62 @@ priv fn limit(key: u32) -> u32 needs { Gl } {
     n.to_u32()
 }
 
+priv fn statement(shader: otorama.config.Shader, location: str) -> str {
+    if shader.paths.is_empty() { return "" }
+    let file: u64 = 0
+    let line: u64 = 1
+    for text in shader.code.lines() {
+        if text.starts_with("#line ") {
+            let fields = text.split(" ")
+            if fields.len() != 3 { return "" }
+            line = std.num.parse_u64(fields[1]) ?? return ""
+            file = std.num.parse_u64(fields[2]) ?? return ""
+            if file >= shader.paths.len() || line > shader.code.len() { return "" }
+        } else {
+            let marker = "${shader.paths[file]}:$line"
+            if location.contains("$marker(") || location.contains("$marker:") { return text.clone() }
+            line += 1
+        }
+    }
+    ""
+}
+
+priv fn diagnose(pass: otorama.config.Pass, look: otorama.config.Look, move error: Error) -> Error needs { Gl } {
+    if pass.phase != .Draw {
+        for line in error.reason.lines() {
+            if !(line.contains("undeclared") || line.contains("undefined")) { continue }
+            for name in ["uHit", "uDetail"] {
+                if line.contains("`$name'") || line.contains("'$name'") || line.contains("\"$name\"") || line.ends_with(" $name") {
+                    let end = line.find(": error") ?? line.len()
+                    return Error { reason: "${line[0..end]}: uHit and uDetail only work in draw passes" }
+                }
+            }
+        }
+    }
+    if look.params.is_empty() { return move error }
+    let location = error.reason.lines().get_cloned(0) ?? return move error
+    let text = statement(pass.first, location)
+    if text.is_empty() { text = statement(pass.frag, location) }
+    for p in look.params {
+        if !text.contains(p.name) { continue }
+        let (old, new, expected) = if p.value is .Float(_) { ("float", "vec3", "a color in #RRGGBB format") }
+            else { ("vec3", "float", "a number") }
+        let declaration = "uniform $old ${p.name};"
+        let replacement = "uniform $new ${p.name};"
+        let first = pass.first.code.replace(declaration, replacement)
+        let frag = pass.frag.code.replace(declaration, replacement)
+        let probe = program(pass.label, first, frag, pass.first.paths, pass.frag.paths) catch { Error { .. } => continue }
+        Gl.delete_program(probe)
+        let end = location.find(": error") ?? location.len()
+        return Error { reason: "${location[0..end]}: params.${p.name} (look.toml:${p.line}): this shader expects $expected" }
+    }
+    move error
+}
+
 priv fn kernel(pass: otorama.config.Pass, look: otorama.config.Look, mut work: u64, mut layouts: Vec<Vec<str>>, mut sizes: Vec<u64>) -> Kernel needs { Gl } fails { Error } {
-    let id = program(pass.label, pass.first.code, pass.frag.code, pass.first.paths, pass.frag.paths)?
+    let id = program(pass.label, pass.first.code, pass.frag.code, pass.first.paths, pass.frag.paths) catch {
+        e => fail diagnose(pass, look, move e)
+    }
     errdefer Gl.delete_program(id)
     let k = Kernel { id }
     let times: u64 = if pass.phase == .Step { 4 } else { 1 }

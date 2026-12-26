@@ -9,6 +9,17 @@ On Linux, install [Blood 0.0.21](https://github.com/anomalyco/blood/releases/tag
 You need a compositor with `wl_compositor` v3 and `zwlr_layer_shell_v1`, plus EGL and OpenGL 4.3 core with robust access and reset notification.
 Hyprland supplies window positions and the SDR blending used for glow.
 
+On Arch Linux, these packages supply the libraries in `package.blood`:
+
+| Linker names                    | Arch package  |
+| ------------------------------- | ------------- |
+| `wayland-client`, `wayland-egl` | `wayland`     |
+| `dl`                            | `glibc`       |
+| `EGL`, `OpenGL`                 | `libglvnd`    |
+| `png16`                         | `libpng`      |
+| `pipewire-0.3`                  | `libpipewire` |
+| `atomic`                        | `libatomic`   |
+
 Build at the repository root, play music and run:
 
 ```sh
@@ -18,6 +29,7 @@ blood build -o otorama
 ```
 
 Without a user config, [the default scene](examples/config.toml) plays Corona on every screen.
+Press Ctrl+C in this terminal to stop Otorama.
 Keep `examples/` beside the executable, or put its contents under `share/otorama/` next to the `bin/` directory.
 
 ## Switch looks
@@ -38,7 +50,8 @@ Switching loads the new look's settings from disk.
 None of these commands writes a file.
 
 `ctl hide` removes every layer and stops capture.
-`ctl show` resumes. Start with `--hidden` if your lock manager decides when to show the desktop.
+Run `ctl show` to resume before using `ctl look` or `ctl reload`. Both commands fail while hidden.
+Start with `--hidden` if your lock manager decides when to show the desktop.
 Only one host can run per private, user-owned `$XDG_RUNTIME_DIR` (0700).
 
 ## Save a scene
@@ -55,6 +68,7 @@ params.corona.wall_luma = 0.08
 ```
 
 `look` is the default for screens without an exact match in `outputs`.
+On Hyprland, run `hyprctl monitors` and use the name after `Monitor`, such as `DP-1`.
 Omit `look` to draw only on named screens.
 Settings in `[params.NAME]` follow the look across screens.
 Use `palette = "palette.toml"` to load `name = "#RRGGBB"` pairs from a file that overrides `[colors]`.

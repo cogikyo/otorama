@@ -239,7 +239,9 @@ class Manifest:
                 names.add(name)
                 declared.append((name, loc))
                 if field == "params":
-                    if isinstance(x, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", x):
+                    if isinstance(x, str):
+                        if not re.fullmatch(r"#[0-9a-fA-F]{6}", x):
+                            fail(loc, f'params.{name}: use "#RRGGBB" for colors')
                         self.params[name] = tuple(v / 255 for v in bytes.fromhex(x[1:]))
                     else:
                         self.params[name] = number(x, loc)
@@ -295,9 +297,11 @@ class Manifest:
             fail(self.loc("draw"), "draw must paint stage")
 
     def loc(self, *path):
-        suffix = (
-            f": {path[0]}[{path[1]}]" if len(path) > 1 and path[0] in PHASES else ""
-        )
+        suffix = ""
+        if len(path) > 1 and path[0] in PHASES:
+            suffix = f": {path[0]}[{path[1]}]"
+        elif len(path) == 1:
+            suffix = f": {path[0]}"
         while path and path not in self.lines:
             path = path[:-1]
         return f"look.toml:{self.lines.get(path, 1)}{suffix}"

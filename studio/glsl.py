@@ -2,6 +2,8 @@ import ctypes as c
 import re
 import subprocess
 
+import moderngl as gl
+
 from device import api
 from manifest import BUILTINS, MIB, fail
 
@@ -19,6 +21,35 @@ def diagnostic(paths, message):
         return (paths[i - 1] if 1 <= i <= len(paths) else str(i)) + ":" + m[2]
 
     return re.sub(r"(?m)(?<!\w)(\d+):(\d+)", show, message)
+
+
+def param_error(m, message, shaders, build):
+    site = re.search(r"(?m)^(\d+):(\d+)(?:\(\d+\))?: error", message)
+    if not site or not 1 <= int(site[1]) <= len(m.paths):
+        return
+    path = m.paths[int(site[1]) - 1]
+    line = int(site[2])
+    if path not in m.files:
+        return
+    lines = m.files[path].decode().splitlines()
+    if not 1 <= line <= len(lines):
+        return
+    for name in dict.fromkeys(re.findall(r"\b\w+\b", lines[line - 1])):
+        if name not in m.params:
+            continue
+        if isinstance(m.params[name], tuple):
+            old, new, expected = "vec3", "float", "a number"
+        else:
+            old, new, expected = "float", "vec3", "a color in #RRGGBB format"
+        changed = {
+            k: src.replace(f"uniform {old} {name};", f"uniform {new} {name};")
+            for k, src in shaders.items()
+        }
+        try:
+            build(changed).release()
+        except gl.Error:
+            continue
+        fail(m.loc("params", name), f"params.{name}: {path}:{line} expects {expected}")
 
 
 def preprocess(m, path, stage, phase, loc, targets):
@@ -63,6 +94,10 @@ def preprocess(m, path, stage, phase, loc, targets):
         return src[start + 1 : offset]
 
     edits = []
+    if phase != "draw":
+        signal = re.search(r"\b(?:uHit|uDetail)\b", src)
+        if signal:
+            error(signal.start(), "uHit and uDetail only work in draw passes")
     if stage == "vert":
         attr = re.search(
             r"(?:^|[;}])\s*(?:#line[^\n]*\s*)*(?:layout\s*\([^)]*\)\s*)*(in)\s+\w+\s+\w+\s*(?:\[|;|,)",

@@ -16,11 +16,12 @@ Check its README for what to install, then run this from the repository root:
 
 ```bash
 ./studio/render new my-look
-./studio/render my-look song.flac --start 30 --watch --windows empty
+./studio/render my-look song.flac --start 0 --watch --windows empty
 ```
 
 Your look is now in `examples/looks/my-look/`.
-Replace `song.flac` with any song FFmpeg can read, and pick a `--start` second where it gets going.
+Replace `song.flac` with any song FFmpeg can read.
+To skip a quiet intro, set `--start` to the number of seconds to skip.
 When it prints `Preview:`, open `out/my-look.mp4`.
 Leave the command running. It renders three new seconds each time you save, so reopen the video to see the change.
 Without the studio, copy `examples/looks/line` to `examples/looks/my-look` and [put it on your desktop](#put-it-on-your-desktop) now.
@@ -311,7 +312,7 @@ void main() {
   - The preview's wallpaper is dark, so check with `--wallpaper light` too.
 - **`slope`** keeps the line equally thick where it runs sideways.
 
-Lines this thin need more pixels to judge, so add `--size 1920x1080` to the preview.
+Lines this thin need more pixels to judge. Press Ctrl+C and restart the preview with `--size 1920x1080`.
 
 ## 7. Come to rest
 
@@ -333,7 +334,7 @@ high = "#4db8ff"
 reach = 0.3
 ```
 
-Add `--tail 5` to the preview for five seconds of silence after the music.
+Stop the preview with Ctrl+C and restart it with `--tail 5` for five seconds of silence after the music.
 
 **You'll see** the trails sink back until one quiet thread of color rests along each side.
 
@@ -355,8 +356,8 @@ look = "my-look"
 params.my-look.reach = 0.2
 ```
 
-Stop Otorama if it's running, then start it with `./otorama --config examples/my-scene.toml`.
-For one screen, replace the first line with `outputs.DP-1 = "my-look"`, using your screen's name.
+If Otorama is running, press Ctrl+C in its terminal, then start it with `./otorama --config examples/my-scene.toml`.
+For one screen, replace the first line with `outputs.DP-1 = "my-look"`, using [your screen's name](../README.md#save-a-scene).
 The second line changes `reach` everywhere this look plays, without touching the look itself.
 
 Otorama checks `looks/` beside your [scene file](../README.md#save-a-scene) before the bundled looks.

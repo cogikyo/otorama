@@ -5,7 +5,7 @@ vec3 tint(vec2 ab, float chroma, float value) {
 }
 
 Inks separate() {
-    const vec3 defaults[5] = vec3[5](vec3(17,21,45),vec3(69,90,182),vec3(154,139,238),
+    const vec3 defaults[5] = vec3[5](vec3(17,21,45),vec3(69,90,182),vec3(85,180,176),
                                      vec3(242,147,114),vec3(255,224,187));
     Inks art = Inks(vec3(.002,.009,.024),vec3(.001,.064,2.13),
                     vec3(2.26,.041,.017),vec3(.021,1.48,1.13),vec3(5.50,4.84,3.43));

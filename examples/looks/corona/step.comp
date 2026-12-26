@@ -16,7 +16,7 @@ vec3 enamel(vec2 hue, float chroma, float strength) {
 }
 
 Glass palette() {
-    const vec3 fallback[5] = vec3[5](vec3(17, 21, 45), vec3(69, 90, 182), vec3(154, 139, 238),
+    const vec3 fallback[5] = vec3[5](vec3(17, 21, 45), vec3(69, 90, 182), vec3(85, 180, 176),
                                      vec3(242, 147, 114), vec3(255, 224, 187));
     Glass tint = Glass(lin(vag_blu_1) * vec3(2.12, 2.53, 3.26), vec3(.145, 1.29, 1.51),
                        vec3(1.72, 2.32, 1.97), vec3(4.1, .8, .074), vec3(5., 2.1, .33));

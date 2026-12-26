@@ -9,7 +9,7 @@ pub enum Command {
     Looks
     Look(str)
     Delay { sink: str, ms: u64 }
-    Set { name: str, param: str, value: otorama.config.Value }
+    Set { name: str, param: str, value: str }
 }
 
 pub struct Request { pub id: u64, pub command: Command }
@@ -279,10 +279,7 @@ priv fn command(args: [str]) -> Command fails { Error } {
     if args.len() != 4 || args[0] != "set" || args[1].is_empty() || args[2].is_empty() {
         fail Error { message: USAGE }
     }
-    let .Some(value) = otorama.config.parse_value(args[3]) else {
-        fail Error { message: "expected a finite number or #RRGGBB" }
-    }
-    .Set { name: args[1].clone(), param: args[2].clone(), value }
+    .Set { name: args[1].clone(), param: args[2].clone(), value: args[3].clone() }
 }
 
 priv fn receive(fd: std.os.Fd) -> str needs { std.os.Libc } fails { Error } {

@@ -217,9 +217,11 @@ def render(args):
     from player import Player
 
     manifest = Manifest(args.look, args.size, args.glow)
-    ctx, node = device(args.render_node)
-    print(ctx.info["GL_RENDERER"], f"on {node}" if node else "", flush=True)
     pcm = decode(args.song)
+    if args.start >= len(pcm) / RATE:
+        raise ValueError(
+            f"--start {args.start:g} is outside the song. Choose a time before {len(pcm) / RATE:g} seconds."
+        )
     start = math.floor(args.start * RATE)
     end = len(pcm)
     if args.length is not None:
@@ -230,6 +232,8 @@ def render(args):
     tail = math.floor(args.tail * RATE)
     duration = end - start + tail
     pcm = clean(pcm[:end] if tail else pcm)
+    ctx, node = device(args.render_node)
+    print(ctx.info["GL_RENDERER"], f"on {node}" if node else "", flush=True)
     mockups = not args.no_mockups and not args.paced
     desktop = Desktop(ctx, args.windows, args.cover, mockups, args.wallpaper)
 
@@ -292,7 +296,12 @@ def main():
         ):
             sys.exit("usage: render new NAME (use a folder name, not a path)")
         folder = LOOKS / sys.argv[2]
-        shutil.copytree(LOOKS / "line", folder)
+        try:
+            shutil.copytree(LOOKS / "line", folder)
+        except FileExistsError:
+            sys.exit(
+                f"A look called '{folder.name}' already exists. Choose another name."
+            )
         print(folder / "look.toml")
         return
     p = argparse.ArgumentParser(

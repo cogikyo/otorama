@@ -10,7 +10,18 @@ from PIL import Image, ImageDraw, ImageFont
 from manifest import ROOT
 
 BACKGROUNDS = {"dark": "#0d1017", "light": "#f1efe9"}
-ALBUM = ["#11152d", "#455ab6", "#9a8bee", "#f29372", "#ffe0bb"]
+ALBUM = ["#11152d", "#455ab6", "#55b4b0", "#f29372", "#ffe0bb"]
+
+
+def lightness(rgb):
+    c = rgb.astype("f8")
+    r, g, b = np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4).T
+    lms = [
+        0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b,
+        0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b,
+        0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b,
+    ]
+    return np.array([0.2104542553, 0.7936177850, -0.0040720468]) @ np.cbrt(lms)
 
 
 def palette(colors, cover):
@@ -18,17 +29,20 @@ def palette(colors, cover):
         image = Image.open(cover).convert("RGB")
         image.thumbnail((192, 192))
         swatches = image.quantize(5).convert("RGB").getcolors()
-        rgb = [color for _, color in sorted(swatches, reverse=True)]
-        return np.array((rgb * 5)[:5], "f4") / 255
-    if not (
-        isinstance(colors, list)
-        and len(colors) == 5
-        and all(
-            isinstance(c, str) and re.fullmatch(r"#[a-fA-F0-9]{6}", c) for c in colors
-        )
-    ):
-        colors = ALBUM
-    return np.array([list(bytes.fromhex(c[1:])) for c in colors], "f4") / 255
+        samples = [color for _, color in sorted(swatches, reverse=True)]
+        rgb = np.array((samples * 5)[:5], "f4") / 255
+    else:
+        if not (
+            isinstance(colors, list)
+            and len(colors) == 5
+            and all(
+                isinstance(c, str) and re.fullmatch(r"#[a-fA-F0-9]{6}", c)
+                for c in colors
+            )
+        ):
+            colors = ALBUM
+        rgb = np.array([list(bytes.fromhex(c[1:])) for c in colors], "f4") / 255
+    return rgb[lightness(rgb).argsort(stable=True)]
 
 
 def mockup(kind, w, h):
