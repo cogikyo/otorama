@@ -248,36 +248,37 @@ priv fn parse(path: str, bytes: [u8]) -> Scene fails { Error } {
     }
     if doc.get_int("version") != .Some(1) { fail src.error("version", "expected version = 1") }
     let scene = Scene { delays: Map.new(), views: [] }
-    let .Table { entries } = doc else { fail src.error("scene", "expected a TOML document") }
-    for e in entries {
-        match e.key {
-            "version" => continue
-            "target" => {
-                let .Str { v } = e.value else { fail src.error("target", "expected a sink name or \"\"") }
-                if v.contains("\0") { fail src.error("target", "expected a sink name without NUL") }
-                scene.target = v.clone()
-            }
-            "delay_ms" => {
-                let .Table { entries: delays } = e.value else { fail src.error("delay_ms", "expected a table of sink delays") }
-                for d in delays {
-                    let key = "delay_ms.${d.key}"
-                    if d.key.trim().is_empty() || d.key.contains("\0") { fail src.error(key, "expected a sink name") }
-                    let .Int { v } = d.value else { fail src.error(key, "expected whole milliseconds; quote sink names containing dots") }
-                    if v < 0 || v > 750 { fail src.error(key, "expected 0..750 ms") }
-                    scene.delays.insert(d.key.clone(), v.to_u64())
+    if doc is .Table { entries } {
+        for e in entries {
+            match e.key {
+                "version" => continue
+                "target" => {
+                    let .Str { v } = e.value else { fail src.error("target", "expected a sink name or \"\"") }
+                    if v.contains("\0") { fail src.error("target", "expected a sink name without NUL") }
+                    scene.target = v.clone()
                 }
-            }
-            "view" => {
-                let .Array { items } = e.value else { fail src.error("view", "expected [[view]] tables") }
-                if items.len() > 128 { fail src.error("view", "expected at most 128 views") }
-                let names: Set<str> = Set.new()
-                for i in 0..items.len() {
-                    let v = parse_view(src, i, items[i])?
-                    if !names.insert(v.name.clone()) { fail src.error("view[$i].name", "expected a unique name; '${v.name}' already exists") }
-                    scene.views.push(move v)
+                "delay_ms" => {
+                    let .Table { entries: delays } = e.value else { fail src.error("delay_ms", "expected a table of sink delays") }
+                    for d in delays {
+                        let key = "delay_ms.${d.key}"
+                        if d.key.trim().is_empty() || d.key.contains("\0") { fail src.error(key, "expected a sink name") }
+                        let .Int { v } = d.value else { fail src.error(key, "expected whole milliseconds; quote sink names containing dots") }
+                        if v < 0 || v > 750 { fail src.error(key, "expected 0..750 ms") }
+                        scene.delays.insert(d.key.clone(), v.to_u64())
+                    }
                 }
+                "view" => {
+                    let .Array { items } = e.value else { fail src.error("view", "expected [[view]] tables") }
+                    if items.len() > 128 { fail src.error("view", "expected at most 128 views") }
+                    let names: Set<str> = Set.new()
+                    for i in 0..items.len() {
+                        let v = parse_view(src, i, items[i])?
+                        if !names.insert(v.name.clone()) { fail src.error("view[$i].name", "expected a unique name; '${v.name}' already exists") }
+                        scene.views.push(move v)
+                    }
+                }
+                _ => fail src.error(e.key, "expected version, target, [delay_ms] or [[view]]")
             }
-            _ => fail src.error(e.key, "expected version, target, [delay_ms] or [[view]]")
         }
     }
     if scene.views.is_empty() { fail src.error("view", "expected at least one [[view]]") }
