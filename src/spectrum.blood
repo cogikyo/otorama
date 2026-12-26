@@ -150,6 +150,8 @@ pub struct Engine {
 }
 
 pub fn Engine.new() -> Engine {
+    let hann = audio.hann_window(SIZE)
+    for h in mut hann { h *= h * (4.0f32 / 3.0) }
     let octaves: Vec<Octave> = Vec.with_capacity(OCTAVES)
     for i in 0..OCTAVES {
         octaves.push(Octave.new(i))
@@ -161,7 +163,7 @@ pub fn Engine.new() -> Engine {
     Engine {
         octaves, history
         fft: Transform {
-            hann: audio.hann_window(SIZE)
+            hann
             re: Vec.filled(SIZE, 0.0)
             im: Vec.filled(SIZE, 0.0)
             levels: Vec.filled(BANDS * 2, 0.0)
