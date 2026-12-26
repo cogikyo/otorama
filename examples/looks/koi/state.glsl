@@ -22,10 +22,13 @@ struct Fish {
 };
 
 struct Course {
-    int prev;
-    int a;
-    int b;
-    int next;
+    vec4 lane;
+    vec4 next;
+    vec2 a;
+    vec2 b;
+    vec2 before;
+    vec2 after;
+    float entry;
     float t;
     float width;
     float contact;
@@ -33,26 +36,17 @@ struct Course {
     float bias;
 };
 
-struct Grid {
-    vec3 x;
-    vec3 y;
-    vec3 dx;
-    vec3 dy;
-    int split;
-    int branch;
-};
-
 layout(std430)
 #ifndef UPDATE
     readonly
 #endif
     buffer Pool {
-    vec4 pose[3];
-    vec4 stroke[3];
-    vec4 heads[3];
-    vec4 spine[3][73];
-    Fish fish[3];
-    float course[3][92];
+    vec4 pose[6];
+    vec4 stroke[6];
+    vec4 heads[6];
+    vec4 spine[6][73];
+    Fish fish[6];
+    float course[6][92];
     vec4 past[64];
     vec3 drive;
     vec3 pan;
@@ -73,8 +67,8 @@ layout(std430)
     float rise;
     float hold;
     float cool;
-    Grid grid;
-    Course track[3];
-    float tiled;
+    vec4 panes[16];
+    Course track[6];
+    float shoal;
     int cursor;
 };

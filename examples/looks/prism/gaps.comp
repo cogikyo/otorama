@@ -1,0 +1,116 @@
+#version 430
+#include "lab.glsl"
+#define UPDATE
+#include "state.glsl"
+layout(local_size_x = 64) in;
+shared vec4 panes[16];
+shared int order[64];
+shared int counts[64];
+shared float cover[32];
+shared ivec2 slots[64][17];
+
+float edge(int wall, int axis) { return panes[wall / 2][axis + 2 * (wall & 1)]; }
+
+void main() {
+    int lane = int(gl_LocalInvocationID.x);
+    int axis = lane / 32, normal = 1 - axis;
+    int id = lane % 32;
+    int n = 2 * uCount;
+    int base = 32 * axis;
+    vec2 size = uSize * (2160. / uSize.y);
+    if (lane < uCount) {
+        vec4 w = uWindows[lane];
+        panes[lane] = round(vec4(w.xy, w.xy + w.zw) * size.xyxy * 32.) / 32.;
+    }
+    barrier();
+    if (id < n) {
+        float x = edge(id, axis);
+        int rank = 0;
+        for (int j = 0; j < n; j++) {
+            float other = edge(j, axis);
+            if (other < x || (x == other && j < id)) rank++;
+        }
+        order[base + rank] = id;
+    }
+    barrier();
+    float a = id < n ? edge(order[lane], axis) : 0.;
+    float b = id + 1 < n ? edge(order[lane + 1], axis) : a;
+    int count = 0;
+    float area = 0.;
+    if (b > a) {
+        int left = -1;
+        uint inside = 0u;
+        float last = 0.;
+        for (int j = 0; j <= n; j++) {
+            int wall = j < n ? order[normal * 32 + j] : -1;
+            if (wall >= 0) {
+                vec4 w = panes[wall / 2];
+                if (w[axis] > a || w[axis + 2] < b) continue;
+            }
+            float x = wall < 0 ? size[normal] : edge(wall, normal);
+            if (inside == 0u) {
+                if (x - last > 1. && x - last < 350. && (wall >= 0 || left >= 0))
+                    slots[lane][count++] = ivec2(left, wall);
+            } else if (axis == 0) {
+                float alpha = 0.;
+                for (uint bits = inside; bits != 0u; bits &= bits - 1u)
+                    alpha = max(alpha, uWindowInfo[findLSB(bits)].y);
+                area += alpha * (x - last);
+            }
+            if (wall < 0) break;
+            inside ^= 1u << (wall / 2);
+            if (inside == 0u) left = wall;
+            last = x;
+        }
+    }
+    counts[lane] = count;
+    if (axis == 0) cover[id] = area * (b - a);
+    barrier();
+    if (lane == 0) {
+        float total = 0.;
+        int lines = 0;
+        for (int j = 0; j < 32; j++) {
+            total += cover[j];
+            lines += counts[j] + counts[j + 32];
+        }
+        tiled = mix(tiled, smoothstep(.53, .84, total / (size.x * size.y)), uStep == 0 ? 1. : .18);
+        rays = 2 * min(24, 768 / max(lines, 1));
+        uInstances[0] = uint(lines * rays);
+    }
+    if (count == 0) return;
+    int index = 0;
+    for (int j = 0; j < lane; j++)
+        index += counts[j];
+    for (int j = 0; j < count; j++) {
+        ivec2 walls = slots[lane][j];
+        float lower = walls.x < 0 ? 0. : edge(walls.x, normal);
+        float upper = walls.y < 0 ? size[normal] : edge(walls.y, normal);
+        float mid = .5 * (upper + lower);
+        float gap = upper - lower;
+        vec2 knots = vec2(0.);
+        float light = 1.;
+        for (int k = 0; k < 2; k++) {
+            if (walls[k] < 0) continue;
+            int face = walls[k] / 2;
+            vec4 w = panes[face];
+            if (w[axis] == a) knots.x = 1.;
+            if (w[axis + 2] == b) knots.y = 1.;
+            light = min(light, uWindowInfo[face].y);
+        }
+        float lo = 0., hi = size[axis];
+        for (int k = 0; k < uCount; k++) {
+            vec4 w = panes[k];
+            if (w[normal] > upper || w[normal + 2] < lower) continue;
+            if (w[axis + 2] <= a) lo = max(lo, w[axis + 2]);
+            if (w[axis] >= b) hi = min(hi, w[axis]);
+        }
+        vec2 ext = knots * min(.5 * vec2(a - lo, hi - b), vec2(175.));
+        vec2 ends = vec2(a - ext.x, b + ext.y);
+        vec4 line = vec4(ends.x, mid, ends.y, mid);
+        if (axis == 1) line = line.yxwz;
+        float sign = float(walls.x < 0) - float(walls.y < 0);
+        vec2 turn = sign * vec2(lo == 0., hi == size[axis]) * min(ext, .5 * gap);
+        light *= smoothstep(1., 11., gap) * (1. - smoothstep(154., 350., gap));
+        guides[index++] = Guide(line, knots, turn, gap, light);
+    }
+}

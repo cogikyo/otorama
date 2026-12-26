@@ -17,6 +17,7 @@ void main() {
         if(d < -.5 && uWindowInfo[i].y > .4) discard;
         tide *= .29+.71*smoothstep(0.,4.,d)+.66*(1.-smoothstep(5.,9.,abs(d-8.)));
     }
+    tide=min(tide,2.8);
     float r = 1.-dot(local,local);
     if(span.w< -1.5){
         vec2 localPoint=local+.84;

@@ -112,11 +112,11 @@ void comb(int i) {
     vec2 pair = .019 * (volume[max(i - 2, 0)] + volume[min(i + 2, 47)]) +
                 .211 * (volume[max(i - 1, 0)] + volume[min(i + 1, 47)]) + .54 * volume[i];
     level[i] = .5 * (pair.x + pair.y);
-    rows[uStep % history][i] = pair;
+    rows[48 * (uStep % history) + i] = pair;
     const int ages[8] = int[8](0, 14, 24, 37, 56, 82, 116, 170);
     for (int j = 0; j < 8; j++) {
         int r = (uStep + history - ages[j]) % history;
-        imageStore(bands, ivec2(i, j), vec4(rows[r][i], 0., 1.));
+        imageStore(bands, ivec2(i, j), vec4(rows[48 * r + i], 0., 1.));
     }
 }
 
@@ -189,20 +189,79 @@ void drive() {
     awake = smoothstep(0., 1., presence);
 }
 
+vec4 window(int i, vec4 center) {
+    return uCount == 1 ? uWindows[i] : center + (uWindows[i] - center) * uWindowInfo[i].y;
+}
+
+void silhouette(vec4 center, vec2 lo, vec2 hi) {
+    vec4 targets[16];
+    int old = paneCount;
+    int count = max(1, uCount);
+    for (int i = 0; i < count; i++) {
+        vec4 w = window(i, center);
+        targets[i] = uCount <= 1 ? vec4(0.)
+                                 : max(vec4(w.xy - lo, hi - w.xy - w.zw), vec4(0.)) /
+                                       max((hi - lo).xyxy, vec4(.000001));
+    }
+    float rate = 1. - exp(-uDt * 32.);
+    int used = 0;
+    vec4 next[16];
+    for (int i = 0; i < count; i++) {
+        float best = 10.;
+        int source = -1;
+        next[i] = targets[i];
+        for (int j = 0; j < old; j++) {
+            vec4 diff = panes[j].inset - targets[i];
+            float cost = panes[j].id == uWindowInfo[i].x ? -1. : dot(diff, diff);
+            if (cost < best) {
+                best = cost;
+                source = j;
+                next[i] = panes[j].inset;
+            }
+        }
+        if (source >= 0) used |= 1 << source;
+    }
+    paneCount = count;
+    for (int j = 0; j < old; j++) {
+        if ((used & (1 << j)) != 0 || paneCount == 16) continue;
+        float best = 10.;
+        int nearest = 0;
+        for (int i = 0; i < count; i++) {
+            vec4 diff = panes[j].inset - targets[i];
+            float cost = dot(diff, diff);
+            if (cost < best) {
+                best = cost;
+                nearest = i;
+            }
+        }
+        if (best > 1e-8) {
+            targets[paneCount] = targets[nearest];
+            next[paneCount++] = panes[j].inset;
+        }
+    }
+    for (int i = 0; i < paneCount; i++) {
+        vec4 inset = mix(next[i], targets[i], rate);
+        vec4 margins = inset * max(vec4(0.), 2. * box.zwzw - 8.);
+        vec2 a = box.xy - box.zw + margins.xy;
+        vec2 b = box.xy + box.zw - margins.zw;
+        panes[i] = Pane(vec4(.5 * (a + b), .5 * (b - a)), inset, i < count ? uWindowInfo[i].x : -1.);
+    }
+}
+
 void contour() {
     dvec4 goal = dvec4(screen * .5, 493., 493.);
     dvec2 target = dvec2(493., 1.);
+    vec4 center = vec4(0.);
+    vec2 lo = vec2(1.), hi = vec2(0.);
     if (uCount > 0) {
-        vec4 center = vec4(0.);
         float total = 0.;
         for (int i = 0; i < uCount; i++) {
             center += uWindows[i] * uWindowInfo[i].y;
             total += uWindowInfo[i].y;
         }
         center /= total;
-        vec2 lo = vec2(1.), hi = vec2(0.);
         for (int i = 0; i < uCount; i++) {
-            vec4 r = uCount == 1 ? uWindows[i] : center + (uWindows[i] - center) * uWindowInfo[i].y;
+            vec4 r = window(i, center);
             lo = min(lo, r.xy);
             hi = max(hi, r.xy + r.zw);
         }
@@ -224,8 +283,10 @@ void contour() {
     bounds = goal + (delta + impulse / 120.lf) * decay;
     corner = target + (change + force / 120.lf) * decay;
     box = vec4(bounds);
-    radius = float(corner.x);
-    free = float(corner.y);
+    box.zw = max(box.zw, vec2(4.));
+    radius = clamp(float(corner.x), 1., min(box.z, box.w));
+    free = clamp(float(corner.y), 0., 1.);
+    silhouette(center, lo, hi);
     float r = radius + (1. - free) * clamp(.17 * (2980. - box.z - box.w), 24., 192.);
     arc = r * 1.570796327;
     vec2 sides = 2. * (box.zw - radius) + arc;

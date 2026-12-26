@@ -1,0 +1,31 @@
+#version 430
+#include "lab.glsl"
+#define UPDATE
+#include "state.glsl"
+uniform sampler2D distanceMap;
+layout(local_size_x = 96) in;
+shared float depth[96];
+
+void main() {
+    int i = int(gl_LocalInvocationID.x);
+    float dent = 0.;
+    if (paneCount > 1) {
+        for (int j = 0; j < 55; j++) {
+            vec2 p = box.xy + box.zw * (vec2(i, j) / vec2(47.5, 27.) - 1.);
+            dent = max(dent, textureLod(distanceMap, p / screen, 0.).g);
+        }
+    }
+    depth[i] = dent;
+    barrier();
+    if (i != 0) return;
+    for (int j = 1; j < 96; j++)
+        dent = max(dent, depth[j]);
+    float target = smoothstep(16., 48., dent);
+    recess = uStep == 0 ? target : mix(recess, target, 1. - exp(-uDt * 28.));
+    if (abs(recess - target) < .001) recess = target;
+    uInstances[4] = 0u;
+    if (recess == 1.) {
+        uInstances[0] = 0u;
+        uInstances[1] = 0u;
+    }
+}

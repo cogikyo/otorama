@@ -42,11 +42,13 @@ float widthAt(float t) {
 
 void main() {
     bool points = (uKind & 1)!=0;
-    id = uKind>=2 ? 0 : 2-(points ? gl_InstanceID : gl_InstanceID/simple);
+    int instance=points ? gl_InstanceID : gl_InstanceID/simple;
+    id = uKind>=2 ? 0 : 2-instance%3;
+    int n = uKind>=2 ? 0 : 3*(instance/3)+id;
     vec3 param = points ? grain(uint(gl_VertexID)) : patchUV(gl_InstanceID%(uKind>=2 ? strips : simple));
-    beatInfo=stroke[id];
-    scaleDetail=track[id].contact*vec2(1.,1.-smoothstep(24.,68.,track[id].width));
-    vec4 rootPose=pose[id];
+    beatInfo=stroke[n];
+    scaleDetail=track[n].contact*vec2(1.,1.-smoothstep(24.,68.,track[n].width));
+    vec4 rootPose=pose[n];
     float u = param.x, v = param.y, h = v * 2. - 1.;
     part = int(param.z);
     float side = (part%2 == 0 ? 1. : -1.);
@@ -68,8 +70,8 @@ void main() {
         float seed = param.z-10.;
         float bank = v < .5 ? -1. : 1.;
         float d = abs(h);
-        float life = fract(u + fish[id].spray);
-        float current = sin(life*7.-fish[id].ripple+4.*d);
+        float life = fract(u + fish[n].spray);
+        float current = sin(life*7.-fish[n].ripple+4.*d);
         s = life*1.59;
         float breadth = s < 1. ? widthAt(s) : .023+.29*(s-1.);
         float drift = pow(d,3.1)*(.15+.07*current);
@@ -125,9 +127,9 @@ void main() {
     if (part == 1) y *= mix(.67,1.,room)+.2*scaleDetail.y;
     if (part >= 2 && part <= 5) y *= mix(.82,1.,room);
     float index = clamp(s*40.,0.,71.999);
-    vec4 node = mix(spine[id][int(index)], spine[id][int(index)+1], fract(index));
+    vec4 node = mix(spine[n][int(index)], spine[n][int(index)+1], fract(index));
     vec2 across = vec2(-node.w,node.z);
-    float fit=mix(1.,min(1.,(1.26+.13*scaleDetail.y)*track[id].width/rootPose.z),scaleDetail.x);
+    float fit=mix(1.,min(1.,(1.65+.25*scaleDetail.y)*track[n].width/rootPose.z),scaleDetail.x);
     vec2 p = rootPose.xy + rootPose.z*(node.xy + across*y*fit);
     norm = vec3(node.zw*local.x + across*local.y,local.z);
     along = s;

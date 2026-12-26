@@ -1,25 +1,18 @@
 #version 430
 #include "light.glsl"
+#include "rim.glsl"
 #include "state.glsl"
-uniform sampler2D bands, notes;
+uniform sampler2D bands, notes, distanceMap;
 out float lateral, depth;
 flat out vec4 state;
 flat out vec3 material;
 flat out float spread;
 flat out vec2 roll;
-const float pi = 3.141592654;
+flat out float weight;
 
-vec2 rim(float u, out vec2 normal) {
-    vec2 straight = 2. * (box.zw - radius);
-    float r = arc / (pi * .5);
-    float x = mod(2. * u * halfLength - arc * .5, halfLength);
-    float side = 1. - 2. * step(halfLength, mod(2. * u * halfLength - arc * .5, halfLength * 2.));
-    vec2 s = vec2(clamp(x, 0., straight.x), -clamp(x - straight.x - arc, 0., straight.y));
-    float angle =
-        clamp((x - straight.x) / r, 0., pi * .5) + max(0., (x - straight.x - arc - straight.y) / r);
-    normal = side * vec2(sin(angle), cos(angle));
-    return box.xy + side * (s + vec2(-.5, .5) * straight) + normal * radius;
-}
+float exposure(vec2 p) { return 1. - smoothstep(27., 56., texture(distanceMap, p / screen).r); }
+
+vec2 direction(vec2 v) { return dot(v, v) > 0. ? normalize(v) : vec2(0.); }
 
 float seed(uint i) {
     i = (i ^ (i >> 16)) * 2246822519u;
@@ -39,7 +32,7 @@ vec2 levels(sampler2D src, float f, float row) {
            .5 * a * (v2 - v0 + a * (2. * v0 - 5. * v1 + 4. * v2 - v3 + a * (3. * (v1 - v2) + v3 - v0)));
 }
 
-vec2 arch(float s, float group, float strand, float scatter, float lift) {
+vec2 arch(float s, float group, float strand, float scatter, float lift, out float visible) {
     float dir = group < .5 ? -1. : 1.;
     float offset = group < 1.5 ? folded(dir * flight.y) : .289;
     float theta = pi * s;
@@ -48,7 +41,8 @@ vec2 arch(float s, float group, float strand, float scatter, float lift) {
     float u = offset + dir * span * ((.102 + .059 * strand) * (-cos(theta)) + .061 * spread * lift);
     if (group > 1.5) u += .032 * spread * span;
     vec2 normal;
-    vec2 origin = rim(u, normal);
+    vec2 origin = rim(u, box, radius, arc, halfLength, normal);
+    visible = exposure(origin);
     vec2 tangent = vec2(normal.y, -normal.x);
     vec2 gaps = mix(box.xy - box.zw, screen - box.xy - box.zw, step(vec2(0), normal));
     float reach = mix(clamp(dot(normal * normal, gaps) - 3., 4., 510.), 531., free);
@@ -57,11 +51,17 @@ vec2 arch(float s, float group, float strand, float scatter, float lift) {
     float rise = reach * lift * apex * spread * fold * mix(.76, 1., free);
     float twist = .25 * cos(theta * 2. + strand * 2. - flight.x * 4.) + .065 * scatter;
     vec2 pos = origin + rise * (normal + tangent * twist);
-    return mix(pos, box.xy + normalize(pos - box.xy) * (length(origin - box.xy) + rise), free * free);
+    return mix(pos, box.xy + direction(pos - box.xy) * (length(origin - box.xy) + rise), free * free);
 }
 
 void main() {
     int id = gl_InstanceID;
+    weight = 1.;
+    Root root;
+    if (uKind >= 4) {
+        root = roots[id];
+        id = root.seed;
+    }
     vec4 seam;
     float opacity;
     if (uKind == 3) {
@@ -77,9 +77,9 @@ void main() {
         seam = seams[a].rect;
         opacity = seams[a].opacity;
     }
-    bool echoes = uKind == 1;
-    float u = fract(float(id) / fibers);
-    float row = echoes ? 1. + floor(float(id) / fibers) : 0.;
+    bool echoes = uKind == 1 || uKind == 5;
+    float u = uKind >= 4 ? root.u : fract(float(id) / fibers);
+    float row = uKind == 5 ? 1. : echoes ? 1. + floor(float(id) / fibers) : 0.;
     float noise = seed(uint(id));
     float extra = seed(uint(id) + 13423u);
     float t = float(gl_VertexID / 2) / 16.;
@@ -93,22 +93,30 @@ void main() {
         float strand = float(gl_InstanceID % 28) / 27.;
         float age = clamp((flight.x - .071 * group - .052 * strand) * 1.24, 0., 1.);
         float lift = sin(age * pi);
-        vec2 pos = arch(s, group, strand, noise, lift);
-        vec2 v = arch(s + .0005, group, strand, noise, lift) - pos;
+        float unused;
+        vec2 pos = arch(s, group, strand, noise, lift, weight);
+        vec2 v = arch(s + .0005, group, strand, noise, lift, unused) - pos;
         float scale = 2160. / uSize.y;
         lateral = signX * (1.05 + scale * .55);
         depth = s;
         state = vec4(age, lift, group, strand);
         material = vec3(extra, 0., noise);
-        pos += lateral * normalize(vec2(v.y, -v.x));
+        pos += lateral * direction(vec2(v.y, -v.x));
         gl_Position = vec4(2. * pos / screen - 1., 0., 1.);
         return;
     }
     vec2 dir;
-    vec2 origin = rim(u, dir);
-    vec2 crossDir = vec2(dir.y, -dir.x);
+    vec2 origin = rim(u, box, radius, arc, halfLength, dir);
     vec2 gaps = mix(box.xy - box.zw, screen - box.xy - box.zw, step(vec2(0), dir));
     float reach = mix(clamp(dot(dir * dir, gaps) - 3., 4., 510.), 527., free);
+    if (uKind >= 4) {
+        origin = root.position;
+        dir = root.normal;
+        reach = root.reach;
+        weight = root.weight;
+    } else if (uKind != 3)
+        weight = 1. - recess;
+    vec2 crossDir = vec2(dir.y, -dir.x);
     spread = mix(.96 * smoothstep(110., 466., reach), 1., free);
     float transmission = 1.;
     if (uKind == 3) {
@@ -152,7 +160,7 @@ void main() {
                   spread * (.09 * sin(theta * 13. - phase + z * 8.) + .075 * (noise - .5));
     vec2 p = origin + dir * depth + crossDir * (lateral + depth * curve);
     if (uKind != 3)
-        p = mix(p, box.xy + normalize(p - box.xy) * (length(origin - box.xy) + depth), free * free * free);
+        p = mix(p, box.xy + direction(p - box.xy) * (length(origin - box.xy) + depth), free * free * free);
     gl_Position = vec4(2. * p / screen - 1., 0., 1.);
     float hot = 0.;
     float focus = 0.;

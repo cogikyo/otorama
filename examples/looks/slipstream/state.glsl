@@ -49,4 +49,6 @@ buffer Flight {
     float registration;
     float fresh;
     int wipe;
+    float working;
+    double feed;
 };

@@ -1,6 +1,7 @@
 settle_s = 1.7
 finish = "srgb"
-buffers.Motion = 3840
+buffers.Motion = 3848
+buffers.Frame = 20
 textures.notes = { size = [12, 1], format = "rgba32f" }
 draw = [
   { comp = "motion.comp" },

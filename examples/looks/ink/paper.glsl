@@ -30,6 +30,8 @@ layout(std430) buffer Timing {
     float covered;
     float note;
     float age;
+    float blot;
+    float absorb;
 };
 
 float fold(vec2 uv){

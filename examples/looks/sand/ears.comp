@@ -79,8 +79,10 @@ void chord() {
 
 void clamps() {
     bool moved=false;
+    bool changed=false;
     for(int i=0;i<16;i++) {
         vec2 w=uWindowInfo[i].xy;
+        changed=changed || info[i].x!=w.x;
         moved=moved || boxes[i]!=uWindows[i] || info[i]!=w;
         boxes[i]=uWindows[i];
         info[i]=w;
@@ -101,17 +103,41 @@ void clamps() {
         }
     }
     quiet=moved ? 0 : min(quiet+1,90);
-    if(moved || uStep==0) {
-        channels=0;
-        for(int a=0;a<uCount;a++) for(int b=a+1;b<uCount;b++) {
-            vec4 x=boxes[a]*vec4(3840,2160,3840,2160);
-            vec4 y=boxes[b]*vec4(3840,2160,3840,2160);
-            vec2 lo=max(x.xy,y.xy), hi=min(x.xy+x.zw,y.xy+y.zw);
-            vec2 d=lo-hi;
-            if(d.x>0. && d.x<42. && d.y<0.) slits[channels++]=vec4((lo.x+hi.x)*.5,lo.y,hi.y,d.x*.5);
-            if(d.y>0. && d.y<42. && d.x<0.) slits[channels++]=vec4((lo.y+hi.y)*.5,lo.x,hi.x,-d.y*.5);
+    if(changed) {
+        float total=0.;
+        float span[16];
+        for(int i=0;i<16;i++) {
+            span[i]=slots[i]<0 ? 0. : dot(boxes[slots[i]].zw,vec2(3840.,2160.))+80.;
+            total+=span[i];
+        }
+        float density=min(7.2,144000./max(1.,total));
+        float length=0.;
+        for(int i=0;i<16;i++) {
+            length+=span[i];
+            ends[i]=int(round(length*density));
         }
     }
+}
+
+void settle(float low, float strength) {
+    vec2 bands=vec2(0.);
+    for(int i=13;i<48;i++) bands[i<32 ? 0 : 1]+=glide[i];
+    vec3 tone=vec3(low/(strength+.01),bands/vec2(19.,16.));
+    spectrum=mix(spectrum,tone,uStep==0 ? 1. : .068);
+    release=max(0.,release-uDt);
+    pressure=0.;
+    if(uStep==0 || (strike>.435 && release==0.)) {
+        pressure=strike;
+        release=.32;
+        float noise=smoothstep(.085,.245,spectrum.z);
+        float wall=noise*smoothstep(.455,.595,spectrum.y);
+        vec3 shape=vec3(1.-noise,wall,noise-wall);
+        if(uStep==0 || distance(shape,imprint)>.22) imprint=shape;
+        float span=22.+.163*second.x;
+        if(uStep==0 || (strike>.49 && abs(span-pitch)>12.)) pitch=span;
+    }
+    float sweep=rotation.w+.018*second.x+.26*second.w+1.4*pan;
+    lampPhase=mix(lampPhase,vec2(cos(sweep),sin(sweep)),.038);
 }
 
 void hammer(float low) {
@@ -189,10 +215,6 @@ void main() {
     rest=strength<.001 ? min(90,rest+1) : 0;
     if(held>=30 && rest==0) chord();
     crossing=min(1.,float(held)/(.385*60.));
-    float span=24.+.163*second.x;
-    if(uStep==0) pitch=span;
-    pitchSpeed+=uDt*(58.*(span-pitch)-15.*pitchSpeed);
-    pitch+=uDt*pitchSpeed;
     floorLevel+=.015*(strength-floorLevel);
     drive+=.16*(strength/(strength+.195)-drive);
     pan+=.065*((stereo.y-stereo.x)/(.03+stereo.x+stereo.y)-pan);
@@ -201,6 +223,7 @@ void main() {
     for(int i=0;i<13;i++) bass=max(bass,glide[i]);
     for(int i=32;i<48;i++) treble=max(treble,glide[i]);
     hammer(low);
+    settle(low,strength);
     lamp();
     clamps();
 }

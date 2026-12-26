@@ -6,7 +6,11 @@ struct Spring {
     float envelope, drive, height;
     float peak, hold;
 };
-layout(std430) buffer Motion { Spring springs[96][2]; };
+layout(std430) buffer Motion {
+    Spring springs[96][2];
+    float spread, drive;
+};
+layout(std430) buffer Frame { vec4 frame; float clearance; };
 layout(rgba32f) writeonly uniform image2D notes;
 
 shared vec2 target[96];
@@ -23,12 +27,37 @@ Response response(float duration, float factor) {
     return Response(t, exp(-t));
 }
 
+void ease(inout float value, inout float push, float goal, Response s) {
+    float offset = push - goal;
+    value = goal + s.decay * (value - goal + offset * s.step);
+    push = goal + s.decay * offset;
+}
+
+void fit() {
+    vec2 full = max(min(vec2(width, height), uSize - vec2(0.0, top)), 0.0);
+    float center = trunc((uSize.x - full.x) * 0.5) + 0.5 * full.x + offset_x;
+    vec2 folded = vec2(0.5 * full.x, 0.0);
+    float goal = 1.0;
+    for (int i = 0; i < uCount; ++i) {
+        vec4 w = uWindows[i] * uSize.xyxy;
+        float side = max(w.x - center, center - w.x - w.z);
+        float above = uSize.y - w.y - w.w - top;
+        vec2 gap = vec2(2.0 * side, above - 2.0);
+        vec2 room = (gap - folded) / max(full - folded, 1.0);
+        goal = min(goal, max(room.x, room.y));
+    }
+    goal = max(goal, 0.0);
+    clearance = full.y * goal;
+    if (uTime == 0.0) spread = drive = goal;
+    ease(spread, drive, goal, response(goal < spread ? 160.0 : 280.0, 3.89));
+    frame.zw = mix(folded, full, spread);
+    frame.xy = vec2(center - 0.5 * frame.z, top);
+}
+
 vec2 advance(inout Spring spring, float goal, Response up, Response down) {
     spring.envelope = max(goal, (spring.envelope + 0.055) * down.decay - 0.055);
     Response s = spring.envelope >= spring.height ? up : down;
-    float offset = spring.drive - spring.envelope;
-    spring.height = spring.envelope + s.decay * (spring.height - spring.envelope + offset * s.step);
-    spring.drive = spring.envelope + s.decay * offset;
+    ease(spring.height, spring.drive, spring.envelope, s);
     if (spring.envelope == 0.0 && max(spring.height, spring.drive) < 0.5 / 1024.0)
         spring.height = spring.drive = 0.0;
 
@@ -63,6 +92,7 @@ void main() {
     barrier();
 
     if (i >= 12) return;
+    if (i == 0) fit();
     vec4 note = vec4(0.0);
     for (int j = 0; j < 8; ++j)
         note = max(note, visible[8 * i + j]);

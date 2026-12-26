@@ -189,13 +189,20 @@ void main() {
     float x = max(p.x,0.);
     float curve = .000033+.000029*flight.w+.000021*cos(paper.x*1.4);
     p.y -= mix(curve,-.000022+.000004*flight.w,rail)*x*x;
-    float turn = previous<0 || wipe==1 ? 1. : age-.055*smoothstep(-1600.,2700.,p.x);
+    float turn = previous<0 || wipe!=0 ? 1. : age-.055*smoothstep(-1600.,2700.,p.x);
     float fold = smoothstep(0.,.103,turn);
     float open = smoothstep(.103,.35+.15*smoothstep(-800.,2300.,p.x),turn);
     hinge = 1.-fold + open + .076*smoothstep(.5,1.,open)*(1.-smoothstep(.46,.88,turn));
     heat = smoothstep(0.,.44,hinge);
     medium = turn < .103 ? previous : stock;
     wash = 0.;
+    float veil = 0.;
+    if (wipe==2 && age<2.) {
+        float pass = age-.42*smoothstep(-1500.,1500.,p.y);
+        if (pass<.78) medium = previous;
+        veil = 1.-smoothstep(0.,.78,abs(pass-.78));
+        wash = veil;
+    }
     if(wipe==1 && age<1.75) {
         float pass = smoothstep(.0,.73,age-.99*smoothstep(-1610.,1610.,p.y));
         wash = stock==etchedStock ? pass : 1.-pass;
@@ -205,11 +212,14 @@ void main() {
     vec2 stockUV = p / vec2(1.,max(.0001,hinge));
     float fiber = noise(screen / 2.) - .5;
     vec3 c = printAt(stockUV,screen,fiber);
-    if(wash>0.) c = mix(c,intaglio(p),wash);
+    if(wipe==1 && wash>0.) c = mix(c,intaglio(p),wash);
+    if(veil>0.) c = mix(c,inks.night+inks.body*.036+inks.edge*.052,veil);
     c = mix(vec3(.003,.011,.026),c,smoothstep(0.,.25,hinge));
     c += vec3(.14,.35,.63)*(1.-heat)*exp(-abs(p.y)*.009-abs(p.x+157.)*.002);
     c = mix(c,inks.sheet,ribbon(p.y,2.+4.*(1.-hinge))*(1.-heat));
-    c = mix(c,c*.045+inks.night*.47,occupied);
+    vec3 velvet = inks.night*.59+inks.body*.012+inks.edge*.021*exp(-abs(p.y)*.0017);
+    c = mix(c,velvet+c*.009,occupied);
+    c = returnWake(c,screen);
     c = scoreWake(c,p);
     c = upperWake(c,local);
     c = exhaust(c,p);

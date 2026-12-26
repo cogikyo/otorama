@@ -4,16 +4,13 @@
 in vec2 uv;
 uniform sampler2D water;
 out vec4 state;
-float neighbor(vec4 cell, float h) {
-    return mix(cell.x,h,cell.z);
-}
 void main() {
-    vec4 old = texture(water,uv);
+    vec2 old = texture(water,uv).xy;
     float h = old.x;
-    float lap = neighbor(textureOffset(water,uv,ivec2(1,0)),h)
-              + neighbor(textureOffset(water,uv,ivec2(-1,0)),h)
-              + neighbor(textureOffset(water,uv,ivec2(0,1)),h)
-              + neighbor(textureOffset(water,uv,ivec2(0,-1)),h) - 4.*h;
+    float lap = textureOffset(water,uv,ivec2(1,0)).x
+              + textureOffset(water,uv,ivec2(-1,0)).x
+              + textureOffset(water,uv,ivec2(0,1)).x
+              + textureOffset(water,uv,ivec2(0,-1)).x - 4.*h;
     float wall = 0.;
     for (int i = 0; i < uCount; i++) {
         vec2 d = abs(uv-uWindows[i].xy-uWindows[i].zw*.5)-uWindows[i].zw*.5;
@@ -28,5 +25,8 @@ void main() {
         bump += (uKind==0 ? heads[i].z : 0.)*impulse;
         next += .0021*heads[i].w*impulse;
     }
-    state = vec4((next+bump)*(1.-wall),(h+bump)*(1.-wall),wall,0.);
+    float drag = .6*wall;
+    next = (next+drag*old.y)/(1.+drag);
+    vec2 heights = vec2(next,h)+bump*(1.-wall);
+    state = awake>0. ? vec4(clamp(heights,-1.5,1.5),0.,0.) : vec4(0.);
 }

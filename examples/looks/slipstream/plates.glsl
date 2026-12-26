@@ -41,6 +41,10 @@ vec3 woodcut(vec2 p,float fiber) {
     float q = p.x+.28*p.y;
     float sky = p.y-683.+77.*paper.z;
     vec3 field = mix(inks.foil,inks.sheet*.65,cover(sky));
+    if (working>0.) {
+        vec3 stockBlue = inks.body*.19+inks.edge*.083;
+        field = mix(field,mix(inks.foil*.18,stockBlue,cover(sky)),working);
+    }
     float grain = fiber*5.;
     float pass = q-240.*sin(paper.x*.63);
     float a = pass+1264.;
@@ -78,9 +82,10 @@ vec3 scoreWake(vec3 c,vec2 p) {
     float amplitude = signY>0. ? flutes[band].x : flutes[band].y;
     float d = abs(fract(slot)-.5)*pitch;
     float reveal = smoothstep(180.,2090.,p.x)*heat*occupied*(1.-smoothstep(11.,16.,slot));
-    vec3 key = mix(inks.edge*.17,inks.sheet*.38,amplitude*amplitude);
-    float w = (1.+5.8*amplitude)*(.78+.22*sin(p.x*.031+3.*slot+paper.x*2.));
-    return mix(c,key,cover(d-w)*reveal*(.09+.82*amplitude));
+    vec3 key = mix(inks.body*.29,inks.edge*.62,amplitude);
+    key += inks.sheet*.09*amplitude*amplitude;
+    float w = min(.44*pitch,1.6+8.8*amplitude);
+    return mix(c,key,cover(d-w)*reveal*(.16+.74*amplitude));
 }
 
 vec3 upperWake(vec3 c,vec2 local) {
@@ -91,14 +96,43 @@ vec3 upperWake(vec3 c,vec2 local) {
     int i = int(at);
     vec2 pulse = mix(flutes[i],flutes[i+1],smoothstep(.0,1.,fract(at)));
     float arc = 1.-exp(-x*.0035);
-    float center = arc*(-2.+15.*sin(.008*x-.46*paper.x)+7.*(pulse.r-pulse.g));
-    float range = 4.+arc*(8.+7.*pulse.x);
+    float center = arc*(-2.+13.*sin(.008*x-.46*paper.x)+14.*(pulse.r-pulse.g)+12.*paper.z);
+    float range = 4.+arc*(9.+12.*pulse.x);
     float s = (local.y-center)/range;
     float t = round(s);
     if (abs(t)>3.) return c;
     float strength = t>0. ? pulse.x : pulse.y;
     float fade = smoothstep(24.,189.,x)*(1.-smoothstep(.31,.66,across));
-    fade *= rail*press.w*exp(-abs(t)*.6);
-    float score = cover(abs(s-t)*range-.82-2.3*strength);
-    return mix(c,mix(inks.edge*.14,inks.sheet*.29,strength),score*fade*(.2+strength*.54));
+    fade *= rail*press.w*exp(-abs(t)*.48);
+    float score = cover(abs(s-t)*range-1.35-4.6*strength);
+    vec3 key = mix(inks.body*.34,inks.edge*.87,strength)+inks.sheet*.087*strength*strength;
+    return mix(c,key,score*fade*(.24+strength*.69));
+}
+
+vec3 returnWake(vec3 c,vec2 screen) {
+    if (occupied<=0.) return c;
+    float x = .5*uSize.x*px-screen.x;
+    float y = screen.y+1080.;
+    float pitch = 143.+28.*vigor+10.*paper.z;
+    float at = clamp(13.*(1.-uv.x),0.,14.);
+    int i = int(at);
+    vec2 pair = mix(flutes[i],flutes[i+1],smoothstep(0.,1.,fract(at)));
+    float turn = paper.x*.69-.0021*x;
+    float run = y-351.+x*(.523-.000094*x)+46.*sin(turn)+37.*paper.z;
+    float page = run/pitch;
+    float index = floor(page+.5);
+    if (index< -3. || index>7.) return c;
+    float d = (page-index)*pitch;
+    float note = flutes[clamp(5+int(index),0,15)].y;
+    float pressure = mix(pair.x,note,.78);
+    float width = pitch*(.065+.32*pressure+.03*paper.z);
+    float lift = (1.-smoothstep(2.,7.5,abs(index)))*occupied;
+    float band = smoothstep(-width-9.,-width+8.,d)*(1.-smoothstep(width-2.,width+2.,d));
+    float edge = ribbon(d-width,2.4+3.1*pressure);
+    vec3 key = mix(inks.body*.28,inks.edge*.34,smoothstep(-1.,5.,index));
+    if (index==0.) key = inks.foil*.43;
+    key *= .39+pressure;
+    c = mix(c,key,band*lift);
+    c += (key*.67+inks.sheet*.028)*edge*lift*(.28+pressure);
+    return c;
 }

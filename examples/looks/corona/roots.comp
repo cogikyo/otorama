@@ -1,0 +1,39 @@
+#version 430
+#include "lab.glsl"
+#include "state.glsl"
+#define TRACE
+#include "rim.glsl"
+layout(local_size_x = 128) in;
+
+void main() {
+    int id = int(gl_GlobalInvocationID.x);
+    int i = id / fibers;
+    if (recess <= 0. || i >= paneCount || awake <= 0.) return;
+    vec4 rect = panes[i].rect;
+    float r = min(radius, min(rect.z, rect.w));
+    float curve = (r + 84.) * pi * .5;
+    float span = 2. * (rect.z + rect.w - 2. * r + curve);
+    float u = float(id % fibers) * max(1. / float(fibers), 2.85 / span);
+    if (u >= 1.) return;
+    vec2 dir;
+    vec2 p = rim(u, rect, r, curve, span, dir);
+    float gain = recess;
+    vec2 gaps = mix(rect.xy - rect.zw, screen - rect.xy - rect.zw, step(vec2(0.), dir));
+    float reach = clamp(dot(dir * dir, gaps) - 3., 4., 336.);
+    float layers = 1.;
+    for (int j = 0; j < paneCount; j++) {
+        if (j == i) continue;
+        vec4 other = panes[j].rect;
+        float d = edgeDistance(p, other);
+        if (d <= -5.) return;
+        float part = smoothstep(-5., 5., d);
+        layers += (1. - part) / max(part, .0001);
+        float open = edgeDistance(p + dir * 31., other);
+        gain *= smoothstep(0., 24., open);
+        if (gain <= 0.) return;
+        reach = min(reach, max(6., .62 * d + 12. + smoothstep(-2., 24., open - d) * 335.));
+    }
+    uint slot = atomicAdd(uInstances[4], 1u);
+    int seed = (int(panes[i].id) & 65535) * fibers + id % fibers;
+    roots[slot] = Root(p, dir, u, reach, gain / layers, seed);
+}

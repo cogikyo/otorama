@@ -1,13 +1,13 @@
 hz = 60
 settle_s = 2.5
 glow = 0.54
-buffers.Optics = 8192
+buffers.Optics = 36864
 textures.packet = { size = [150,2], format = "rgba32f" }
 textures.plate = { scale = 0.5, min_size = [960,540] }
-step = [{ comp = "step.comp" }]
+step = [{ comp = "step.comp" }, { comp = "gaps.comp" }]
 draw = [
-  { vert="ray.vert", frag="ray.frag", mode="strip", vertices=386, instances=288, indirect=0, target=["plate"], clear=true, blend="add" },
-  { vert="ray.vert", frag="ray.frag", mode="strip", vertices=98, instances=896, kind=1, target=["plate"], blend="add" },
+  { vert="ray.vert", frag="ray.frag", mode="strip", vertices=130, instances=1536, indirect=0, target=["plate"], clear=true, blend="add" },
+  { vert="ray.vert", frag="ray.frag", mode="strip", vertices=98, instances=960, indirect=1, kind=1, target=["plate"], blend="add" },
   { frag="glass.frag" },
   { vert="dust.vert", frag="dust.frag", mode="strip", vertices=4, instances=32100, blend="add" }
 ]

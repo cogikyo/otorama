@@ -7,9 +7,11 @@ layout(local_size_x=64) in;
 shared vec2 energy[64];
 shared vec2 levels[48];
 shared float power[64];
-vec4 lanes;
+shared int swimmers;
+float center;
 float width;
 bool wide;
+bool changed;
 
 float wrap(float a) {
     return mod(a+pi,tau)-pi;
@@ -97,82 +99,41 @@ void listen() {
 void survey() {
     vec2 ranges[17];
     int count = 0;
-    float top = 0., bottom=screen.y;
     startle *= exp(-uDt/.41);
-    for (int i=0;i<uCount;i++) {
-        if (uWindowInfo[i].y<.32) continue;
-        vec4 rect = uWindows[i]*screen.xyxy;
+    changed=uStep==0;
+    for (int i=0;i<16;i++) {
+        vec4 rect=rects[i];
+        if (panes[i]!=rect) changed=true;
+        if (awake>0. || uStep==0) panes[i]=rect;
+        if (rect.z<=rect.x) continue;
         bool fresh = uStep>0;
         for (int j=0;j<16;j++)
             if (ids[j]==uWindowInfo[i].x) fresh = false;
         if (fresh) {
             startle = 1.;
-            source = rect.xy+rect.zw*.5;
+            source = (rect.xy+rect.zw)*.5;
         }
-        top = max(top,rect.y+rect.w);
-        bottom = min(bottom,rect.y);
         int j=count;
         while (j>0 && ranges[j-1].x>rect.x) {
             ranges[j]=ranges[j-1];
             j--;
         }
-        ranges[j]=vec2(rect.x,rect.x+rect.z);
+        ranges[j]=rect.xz;
         count++;
     }
     for (int i=0;i<16;i++) ids[i]=uWindowInfo[i].y>=.32 ? uWindowInfo[i].x : 0.;
     ranges[count]=vec2(screen.x);
     float rest = 0.;
     width = -1.;
-    float split=1920., seam=0.;
-    lanes = vec4(-1.,-1.,count==0 ? 2117.5 : .5*(screen.y+top),0.);
     for (int i=0;i<=count;i++) {
         float gap = ranges[i].x-rest;
-        float center = rest+.5*gap;
-        if (gap>0. || i==count) {
-            if (i>0 && i<count && gap>=12. && center>395. && center<3445. &&
-                (seam==0. || abs(center-1920.)<abs(split-1920.))) {
-                seam=gap;
-                split=center;
-            }
-            if (lanes.x<0.) lanes.x=center;
-            if (abs(center-1920.)<abs(lanes.y-1920.)) lanes.y=center;
-            if (gap>=width) {
-                width=gap;
-                lanes.w=center;
-            }
+        if (gap>=width) {
+            width=gap;
+            center=rest+.5*gap;
         }
         if (i<count) rest = max(rest,ranges[i].y);
     }
-    wide = width>730.;
-    if (!wide) {
-        float left=ranges[0].x;
-        float right=screen.x-rest;
-        float crossY=1080., crossWidth=0.;
-        int branch=0;
-        if (seam>0.) {
-            for (int i=0;i<uCount;i++) {
-                vec4 a=uWindows[i]*screen.xyxy;
-                if (uWindowInfo[i].y<.32) continue;
-                for (int j=0;j<uCount;j++) {
-                    vec4 b=uWindows[j]*screen.xyxy;
-                    float gap=b.y-a.y-a.w;
-                    if (gap<12. || gap>220. || abs(a.x-b.x)>8. || uWindowInfo[j].y<.32) continue;
-                    float y=b.y-gap*.5;
-                    if (y>380. && y<1780.) {
-                        crossY=y;
-                        crossWidth=gap;
-                        branch=a.x>split ? 3 : 1;
-                    }
-                }
-            }
-        }
-        grid.x=vec3(max(42.,.5*left),split,screen.x-max(36.,.5*right));
-        grid.y=vec3(max(10.,.5*bottom),crossY,min(2128.,.5*(screen.y+top)));
-        grid.dx=max(vec3(16.),vec3(left,seam,right));
-        grid.dy=max(vec3(16.),vec3(bottom,crossWidth,screen.y-top));
-        grid.split=seam==0. ? 0 : 1;
-        grid.branch=branch;
-    }
+    wide = width>730. || canalCount==0;
     opening = mix(opening,smoothstep(650.,3520.,width),1.-exp(-uDt/.5));
     cool = max(0.,cool-uDt);
     hold = max(0.,hold-uDt);
@@ -187,23 +148,21 @@ void survey() {
 const vec3 base = vec3(245.,198.,144.);
 
 void seed(int n) {
-    vec2 start = vec2[3](vec2(lanes.x,1490.),vec2(2020.,lanes.z),vec2(lanes.y,530.))[n];
-    float a = (float(n)-1.)*pi*.5;
-    if (uCount==0) {
+    vec2 start=screen*vec2[6](vec2(.09,.69),vec2(.58,.95),vec2(.46,.28),
+                              vec2(.29,.08),vec2(.94,.62),vec2(.72,.41))[n];
+    float a=float[6](-1.47,3.,1.38,.08,1.61,-.26)[n];
+    if (wide && n<3) {
         start = vec2[3](vec2(1100,1530),vec2(2680,1660),vec2(1240,640))[n];
         a=vec3(2.7,-2.88,1.85)[n];
-    }
-    if (!wide) {
-        start=vec2[3](vec2(grid.x.x,1490.),vec2(2020.,grid.y.z),
-                      vec2(grid.split!=0 ? grid.x.y : grid.x.z,530.))[n];
+        if (uCount>0) start.x=center+(start.x-1920.)*width/screen.x;
     }
     fish[n].pos=start;
     fish[n].heading=a;
     fish[n].speed=220.;
     fish[n].patrol=3380.+230.*n;
     fish[n].current=1.;
-    pose[n]=vec4(start,base[n],0.);
-    stroke[n]=vec4(vec3(3.8,-.9,-.55)[n],10.,0.,1.);
+    pose[n]=vec4(start,base[n%3],0.);
+    stroke[n]=vec4(vec3(3.8,-.9,-.55)[n%3]+(n>=3 ? 2. : 0.),10.,0.,1.);
     fish[n].ripple=stroke[n].x*.71;
     fish[n].spray=fract(stroke[n].x*.056);
     track[n].decision=fract(.59343*float(n+1));
@@ -223,7 +182,7 @@ vec2 aim(int n, inout Fish f) {
         }
     }
     float drift=opening*(1.-.78*tension);
-    vec2 offset = f.pos-vec2(lanes.w,1080.)-drift*f.eddy*vec2(609.,298.);
+    vec2 offset = f.pos-vec2(center,1080.)-drift*f.eddy*vec2(609.,298.);
     vec2 radius = vec2(max(300.,width*.28)*(.81+.24*n),463.+188.*n);
     radius *= (1.-.34*tension)*(1.+scatter*(.05+.65*n));
     radius *= 1.-drift*abs(f.eddy)*vec2(.34,.23);
@@ -269,24 +228,26 @@ vec2 avoid(int n,Fish f,vec2 target,inout float pace) {
     return target;
 }
 
-void glide(int n) {
+void glide(int n,bool spawn) {
     Fish f = fish[n];
+    int band=n%3;
     float dt = uDt*awake;
-    float since = hits[n]>0. ? 0. : min(10.,stroke[n].y+dt);
-    f.burst=max(hits[n],f.burst*exp(-dt/.27));
+    float since = hits[band]>0. ? 0. : min(10.,stroke[n].y+dt);
+    f.burst=max(hits[band],f.burst*exp(-dt/.27));
     f.push=mix(f.push,f.burst,1.-exp(-dt/.157));
-    f.power=mix(f.power,drive[n],1.-exp(-dt/.255));
+    f.power=mix(f.power,drive[band],1.-exp(-dt/.255));
     float lift = n==0 ? smoothstep(0.,1.,rise) : 0.;
-    float reach = base[n]+vec3(434,176,103)[n]*opening+530.*lift;
+    float reach = base[band]+vec3(434,176,103)[band]*opening+530.*lift;
     f.swim=mod(f.swim+dt,tau*100.);
     float force = f.power+.72*f.push;
-    float speed = 165.+82.*n+(193.+60.*n)*force+(191.-47.*n)*opening;
+    float speed = 165.+82.*band+(193.+60.*band)*force+(191.-47.*band)*opening;
     speed *= (1.-.49*startle)*(1.+.69*scatter);
-    float effort = smoothstep(vec3(.09,.19,.02)[n],vec3(.375,.61,.265)[n],force);
-    speed *= (.36+.62*effort)*(1.-.42*smoothstep(.06,.30,f.power-drive[n]))*(1.-.22*lift);
+    float effort = smoothstep(vec3(.09,.19,.02)[band],vec3(.375,.61,.265)[band],force);
+    speed *= (.36+.62*effort)*(1.-.42*smoothstep(.06,.30,f.power-drive[band]))*(1.-.22*lift);
     float lively=n==2 ? .32+.68*smoothstep(.155,.338,f.power+.13*f.push) : 1.;
     speed *= lively;
-    f.speed=mix(f.speed,speed,1.-exp(-dt/(.29-.05*n)));
+    if (n>=3) speed=112.+speed*.91;
+    f.speed=mix(f.speed,speed,1.-exp(-dt/(.29-.05*band)));
     if (wide) {
         vec2 target = aim(n,f);
         target.x += 310.*pan[n];
@@ -311,47 +272,49 @@ void glide(int n) {
         track[n].contact*=exp(-dt/.19);
     } else {
         Course path=track[n];
-        navigate(n,f,path,dt);
+        navigate(n,f,path,dt,spawn);
         track[n]=path;
-        reach=(42.+1.36*path.width)*vec3(1.,.91,.83)[n];
+        reach=(63.+1.63*path.width)*vec3(1.,.93,.89)[band]*(n>=3 ? .68 : 1.);
     }
-    float size=mix(pose[n].z,reach,uStep==0 && !wide ? 1. : 1.-exp(-dt/(wide ? .39 : .16)));
+    float size=mix(pose[n].z,reach,spawn && !wide ? 1. : 1.-exp(-dt/(wide ? .39 : .16)));
     course[n][cursor]=f.heading;
     float bank=(.57-stereo)*1.23+f.turn*.35+.28*sin(f.swim*1.25);
     float roll=mix(pose[n].w,.76*tanh(bank*1.6),1.-exp(-dt/.28));
-    float wave=dt*(1.37+n*1.18+(3.1+.65*n)*force+.53*effort)*sqrt(lively)/(1.+lift*.47);
+    float wave=dt*(1.37+band*1.18+(3.1+.65*band)*force+.53*effort)*sqrt(lively)/(1.+lift*.47);
     float phase=wrap(stroke[n].x+wave);
     f.ripple=wrap(f.ripple+wave*.71);
     f.spray=fract(f.spray+wave*.056);
     fish[n]=f;
     pose[n]=vec4(f.pos,size,roll);
     stroke[n]=vec4(phase,since,lift,n==0 ? .125+.875*awake : awake);
+    if (n>=3) stroke[n].w*=smoothstep(0.,1.,shoal);
 }
 
 void bend(int n) {
     Fish f=fish[n];
+    vec4 bones[73];
     float room=smoothstep(195.,435.,pose[n].z);
     float amp=(.31+.52*f.power+.28*f.push)*(.68+.32*room);
     vec2 p=vec2(0.);
     vec2 prev=vec2(0.);
     for (int i=0;i<73;i++) {
         float s=float(i)*.025;
-        float delay=s*(47.-10.*n);
+        float delay=s*(47.-10.*(n%3));
         int k=(cursor+92-int(delay))%92;
         float angle=course[n][k];
         angle+=wrap(course[n][(k+91)%92]-angle)*fract(delay);
         angle+=pi+(.045+amp*pow(s,1.51)*.77)*sin(stroke[n].x-s*4.4);
         vec2 dir=vec2(cos(angle),sin(angle));
         if (i!=0) p+=(dir+prev)*.0125;
-        spine[n][i]=vec4(p,dir);
+        bones[i]=vec4(p,dir);
         prev=dir;
     }
-    vec2 origin=mix(spine[n][15].xy,spine[n][24].xy,stroke[n].z);
+    vec2 origin=mix(bones[15].xy,bones[24].xy,stroke[n].z);
     Course path=track[n];
     vec2 pivot=vec2(0.);
     if (path.contact>.001) pivot=run(path,0.).xy;
     for (int i=0;i<73;i++) {
-        vec4 bone=spine[n][i]-vec4(origin,0.,0.);
+        vec4 bone=bones[i]-vec4(origin,0.,0.);
         if (path.contact>.001) {
             float s=float(i)*.025;
             float size=pose[n].z;
@@ -362,21 +325,34 @@ void bend(int n) {
             rail.xy=(rail.xy-pivot+normal*path.width*wave)/size;
             rail.zw=-rail.zw;
             bone=mix(bone,rail,path.contact);
+            if (uStep>0) {
+                vec4 old=spine[n][i];
+                float travel=length(bone.xy-old.xy)*size;
+                float limit=(10.+s*17.)*awake;
+                bone=mix(old,bone,min(1.,limit/max(.001,travel)));
+            }
         }
         spine[n][i]=bone;
     }
-    heads[n]=vec4(f.pos+spine[n][0].xy*pose[n].z,hits[n],f.power);
+    heads[n]=vec4(f.pos+spine[n][0].xy*pose[n].z,hits[n%3],f.power);
 }
 
 void main() {
     int i=int(gl_LocalInvocationIndex);
     sampleSound(i);
+    if (i==0) canalCount=0;
+    if (i<16) {
+        vec4 rect=uWindows[i]*screen.xyxy;
+        rect.zw+=rect.xy;
+        rects[i]=uWindowInfo[i].y>=.32 ? round(rect) : vec4(0.);
+    }
+    barrier();
+    if (i<2*(uCount+1) && uCount>0) surveyBank(i/2-1,(i&1)!=0);
     barrier();
     if (i==0) {
         if (uStep==0) {
             awake=1.;
             survey();
-            for (int n=0;n<3;n++) seed(n);
         }
         listen();
         survey();
@@ -384,13 +360,20 @@ void main() {
             quiet=2.21;
             awake=0.;
         }
+        swimmers=wide ? 3 : 6;
         if (awake>0. || uStep==0) {
             cursor=(cursor+1)%92;
-            for (int n=0;n<3;n++) glide(n);
-            tiled=wide ? 0. : min(11.,tiled+1.);
+            shoal=clamp(shoal+(wide ? -3.2 : 2.3)*(uStep==0 ? 1. : uDt),0.,1.);
+            for (int n=0;n<swimmers;n++) {
+                bool spawn=pose[n].z==0.;
+                if (spawn) seed(n);
+                glide(n,spawn);
+            }
+            if (wide)
+                for (int n=3;n<6;n++) stroke[n].w=smoothstep(0.,1.,shoal)*awake;
         }
         bool up=stroke[0].z>0.;
-        uint below=stroke[0].z<1. ? 3u : 2u;
+        uint below=shoal>0. ? 6u : stroke[0].z<1. ? 3u : 2u;
         uInstances[0]=below*uint(simple);
         uInstances[1]=below;
         uInstances[2]=up ? uint(strips) : 0u;
@@ -398,5 +381,5 @@ void main() {
     }
     memoryBarrierBuffer();
     barrier();
-    if (i<3 && (awake>0. || uStep==0)) bend(i);
+    if (i<swimmers && (awake>0. || uStep==0)) bend(i);
 }

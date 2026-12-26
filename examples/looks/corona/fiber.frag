@@ -2,6 +2,7 @@
 #include "light.glsl"
 #include "state.glsl"
 in float lateral, depth;
+flat in float weight;
 flat in vec4 state;
 flat in vec3 material;
 flat in float spread;
@@ -24,16 +25,17 @@ void main() {
         intensity *= mix(.19, 1., free);
         float shade = mix(.25 * intensity, shape * lift * tail * awake * mix(.11, .68, free), paper());
         intensity *= 1. - .38 * paper();
-        color = vec4((tint + (.76 * glass.gold + .75 * glass.pearl) * front) * intensity, shade);
+        color = vec4((tint + (.76 * glass.gold + .75 * glass.pearl) * front) * intensity, shade) * weight;
         return;
     }
-    if (uKind == 1) {
+    if (uKind == 1 || uKind == 5) {
         float shape =
             clamp(.5 + (extent - length(vec2(lateral, depth))) / scale, 0., min(1., 2. * extent / scale));
         float spark = .047 + pow(material.x, 9.);
         vec3 grain = mix(glass.body * .27 + .22 * glass.sky, glass.fire * .72, heat);
         float opacity = shape * height * exp2(-3.1 * width) * (.75 - .47 * material.y);
-        color = vec4((grain * spark + glass.gold * material.z * 4.) * opacity, opacity * .22) * awake;
+        color =
+            vec4((grain * spark + glass.gold * material.z * 4.) * opacity, opacity * .22) * awake * weight;
         return;
     }
     float s = clamp(depth / max(12., extent), 0., 1.);
@@ -68,6 +70,6 @@ void main() {
         shade = mix(shade, mix(ink, a, .32) * (1. - .21 * spread), paper());
         tint *= mix(1., .08 + .64 * s * s, paper());
     }
-    color = vec4(tint * a, shade) * awake;
+    color = vec4(tint * a, shade) * awake * weight;
     if (uKind == 3) color *= material.y * .19;
 }

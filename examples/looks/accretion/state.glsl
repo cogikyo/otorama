@@ -19,7 +19,7 @@ layout(std430)
     vec2 centre;
     float hole, bank, incline;
     float spin, hit, pressure, tension, power;
-    float cover, tilt, focus;
+    float cover, tilt, focus, veil;
     int strike;
     float held[48];
     float treble;

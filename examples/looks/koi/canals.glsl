@@ -1,124 +1,207 @@
-vec2 node(int i) {
-    return vec2(grid.x[i%3],grid.y[i/3]);
+shared vec4 rects[16];
+shared vec4 canals[2*17*33];
+shared int canalCount;
+
+vec4 bounds(int i,bool vertical) {
+    return vertical ? rects[i].yxwz : rects[i];
 }
 
-float channel(int a,int b) {
-    return a%3==b%3 ? grid.dx[a%3] : grid.dy[a/3];
-}
-
-bool linked(int a,int b) {
-    if (min(a,b)<0 || max(a,b)>8 || a==b) return false;
-    if (a%3==b%3) return a%3!=1 || grid.split!=0;
-    if (a/3!=b/3) return false;
-    return a/3!=1 || (grid.branch!=0 && (a%3==grid.branch-1 || b%3==grid.branch-1));
-}
-
-int choose(int curr,int prev,int n,float seed) {
-    float best=-10.;
-    int selected=prev;
-    for (int k=0;k<4;k++) {
-        int j=curr+ivec4(1,-1,3,-3)[k];
-        if (j==prev || !linked(curr,j)) continue;
-        float preference=channel(curr,j)/124.;
-        float variation=fract(seed*(k+2.)+float((n+1)*(j+1))*.75487767);
-        float score=variation+(.37-.32*n)*preference;
-        if (score>best) {
-            best=score;
-            selected=j;
-        }
-    }
-    return selected;
-}
-
-void join(int n,inout Course path,Fish f) {
-    float best=1e8;
-    vec2 dir=vec2(cos(f.heading),sin(f.heading));
-    for (int i=0;i<9;i++) {
-        for (int k=1;k<=3;k+=2) {
-            int j=i+k;
-            if (!linked(i,j)) continue;
-            vec2 a=node(i);
-            vec2 line=node(j)-a;
-            float t=clamp(dot(f.pos-a,line)/max(1.,dot(line,line)),0.,1.);
-            float align=dot(dir,normalize(line));
-            float room=channel(i,j);
-            float preference=n==0 ? 9.5 : n==1 ? 4.5 : -.47;
-            float d=distance(a+line*t,f.pos)-abs(align)*15.-preference*min(room,124.);
-            if (d<best) {
-                best=d;
-                path.a=align>=0. ? i : j;
-                path.b=align>=0. ? j : i;
-                path.t=align>=0. ? t : 1.-t;
+void surveyBank(int bank,bool vertical) {
+    vec2 size=vertical ? screen.yx : screen;
+    vec4 edge=bank<0 ? vec4(0.,0.,size.x,0.) : bounds(bank,vertical);
+    float x=edge.x;
+    float last=0.;
+    for (int k=0;k<33 && x<edge.z;k++) {
+        float end=edge.z;
+        float high=size.y;
+        for (int i=0;i<uCount;i++) {
+            vec4 r=bounds(i,vertical);
+            if (r.w<=edge.w || r.z<=x) continue;
+            if (r.x>x) end=min(end,r.x);
+            else {
+                high=min(high,r.y);
+                end=min(end,r.z);
             }
         }
+        float gap=high-edge.w;
+        if (gap>=8. && gap<size.y && gap!=last) {
+            float mid=edge.w+.5*gap;
+            float pad=min(110.,gap*.46);
+            vec2 span=vec2(0.,size.x);
+            for (int i=0;i<uCount;i++) {
+                vec4 r=bounds(i,vertical);
+                if (r.w<=mid-pad || r.y>=mid+pad) continue;
+                if (r.z<=x) span.x=max(span.x,r.z);
+                if (r.x>=end) span.y=min(span.y,r.x);
+            }
+            if (span.y-span.x>=96.) {
+                int index=atomicAdd(canalCount,1);
+                canals[index]=vec4(span,mid,vertical ? -gap : gap);
+            }
+        }
+        last=gap;
+        x=end;
     }
-    path.prev=choose(path.a,path.b,n,path.decision);
-    path.next=choose(path.b,path.a,n,1.-path.decision);
+}
+
+vec2 axis(vec4 lane) {
+    return lane.w>0. ? vec2(1,0) : vec2(0,1);
+}
+
+float room(vec4 lane) {
+    return min(232.,abs(lane.w));
+}
+
+void turnAt(int n,inout Course path,vec2 dir) {
+    vec4 lane=path.lane;
+    vec2 along=axis(lane);
+    float start=dot(path.a,along);
+    float way=dot(dir,along);
+    float end=way>0. ? lane.y : lane.x;
+    float span=abs(end-start);
+    path.b=path.a+dir*(span-min(span*.25,.5*room(lane)));
+    path.next=lane;
+    path.after=-dir;
+    float best=-1e5;
+    for (int k=0;k<canalCount;k++) {
+        vec4 branch=canals[k];
+        if (branch.w*lane.w>0. || lane.z<branch.x || lane.z>branch.y) continue;
+        float d=(branch.z-start)*way;
+        float bend=max(56.,.79*(room(lane)+room(branch)));
+        if (d<bend || d>span || d<=path.t+6.) continue;
+        float back=lane.z-branch.x;
+        float forward=branch.y-lane.z;
+        if (max(back,forward)<bend) continue;
+        float pick=fract(path.decision+branch.z*.00271);
+        float side=back<bend || (forward>=bend && pick>.5) ? 1. : -1.;
+        float preference=n<2 ? .34 : -.16;
+        float score=fract(path.decision*3.63+branch.z*.00311)+preference*room(branch)/124.;
+        for (int j=0;j<6;j++)
+            if (j!=n && track[j].lane==branch) score-=.36;
+        if (score>best || (score==best && d<distance(path.b,path.a))) {
+            best=score;
+            path.b=path.a+dir*d;
+            path.next=branch;
+            path.after=side*along.yx;
+        }
+    }
+}
+
+void join(int n,inout Course path,inout Fish f,bool spawn) {
+    vec2 dir=vec2(cos(f.heading),sin(f.heading));
+    float best=1e8;
+    vec2 point=vec2(0.);
+    for (int k=0;k<canalCount;k++) {
+        vec4 lane=canals[k];
+        vec2 along=axis(lane);
+        float margin=min((lane.y-lane.x)*.27,spawn ? 300. : 42.);
+        float t=clamp(dot(f.pos,along),lane.x+margin,lane.y-margin);
+        vec2 p=along*t+along.yx*lane.z;
+        float preference=n<2 ? 1.45 : -.22;
+        float score=distance(f.pos,p)-abs(dot(dir,along))*54.;
+        if (spawn) {
+            score-=preference*min(room(lane),132.);
+            for (int j=0;j<n;j++)
+                score+=max(0.,1120.-distance(p,pose[j].xy));
+        }
+        if (score<best || (score==best && lane.z<path.lane.z)) {
+            best=score;
+            path.lane=lane;
+            point=p;
+        }
+    }
+    vec2 along=axis(path.lane);
+    bool forward=dot(dir,along)>=0.;
+    float turn=min(.27*(path.lane.y-path.lane.x),room(path.lane));
+    float t=dot(point,along);
+    if (t<path.lane.x+turn) forward=true;
+    if (t>path.lane.y-turn) forward=false;
+    float start=forward ? path.lane.x : path.lane.y;
+    path.a=along*start+along.yx*path.lane.z;
+    path.before=forward ? along : -along;
+    path.entry=room(path.lane);
+    path.t=distance(point,path.a);
+    turnAt(n,path,path.before);
+    if (spawn) {
+        f.pos=point;
+        f.heading=atan(path.before.y,path.before.x);
+    }
 }
 
 vec4 bendAt(vec2 p,vec2 inDir,vec2 outDir,float t,float radius) {
     float u=clamp(.5+.5*t/radius,0.,1.);
-    vec2 tangent=normalize(mix(inDir,outDir,u));
+    vec2 tangent=mix(inDir,outDir,u);
     vec2 spot=p+inDir*min(0.,t)+outDir*max(0.,t);
     float sweep=max(0.,radius-abs(t));
     spot+=(outDir-inDir)*sweep*sweep/(4.*radius);
-    return vec4(spot,tangent);
+    if (dot(inDir,outDir)<0.) {
+        vec2 across=vec2(-inDir.y,inDir.x);
+        tangent+=across*sin(pi*u);
+        spot-=across*.28*radius*sin(tau*u);
+    }
+    return vec4(spot,normalize(tangent));
 }
 
 vec4 run(Course path,float back) {
-    vec2 a=node(path.a),b=node(path.b);
-    float span=length(b-a);
-    float offset=path.t*span-back;
-    vec2 dir=(b-a)/span;
-    float r=channel(path.a,path.b);
+    float span=distance(path.a,path.b);
+    float offset=path.t-back;
+    vec2 dir=(path.b-path.a)/span;
+    float r=room(path.lane);
     if (offset<span*.5) {
-        float radius=min(span*.4,.39*(r+channel(path.prev,path.a)));
-        return bendAt(a,normalize(a-node(path.prev)),dir,offset,radius);
+        float radius=min(span*.4,.39*(r+path.entry));
+        return bendAt(path.a,path.before,dir,offset,radius);
     }
-    float radius=min(span*.4,.39*(r+channel(path.b,path.next)));
-    return bendAt(b,dir,normalize(node(path.next)-b),offset-span,radius);
+    float radius=min(span*.4,.39*(r+room(path.next)));
+    return bendAt(path.b,dir,path.after,offset-span,radius);
 }
 
-float available(Course path) {
-    float d=distance(node(path.a),node(path.b));
-    float old=channel(path.prev,path.a);
-    float now=channel(path.a,path.b);
-    float next=channel(path.b,path.next);
-    float headroom=1.-smoothstep(20.,278.,(1.-path.t)*d);
-    float tailroom=smoothstep(35.,296.,path.t*d);
-    return mix(mix(min(old,now),now,tailroom),min(now,next),headroom);
-}
-
-void navigate(int n,inout Fish f,inout Course path,float dt) {
-    if (tiled==0. || (tiled==10. && path.contact<.6) || !linked(path.a,path.b)) {
-        join(n,path,f);
-    } else {
-        if (!linked(path.prev,path.a)) path.prev=choose(path.a,path.b,n,path.decision);
-        if (!linked(path.b,path.next)) path.next=choose(path.b,path.a,n,1.-path.decision);
+void navigate(int n,inout Fish f,inout Course path,float dt,bool spawn) {
+    if (changed || spawn) {
+        bool current=false;
+        bool next=false;
+        for (int i=0;i<canalCount;i++) {
+            if (canals[i]==path.lane) current=true;
+            if (canals[i]==path.next) next=true;
+        }
+        if (spawn || !current || !next || path.contact<.5) join(n,path,f,spawn);
     }
-    float gap=min(152.,available(path));
-    path.bias=mix(path.bias,.059*tanh(3.5*pan[n]),1.-exp(-dt/.33));
-    path.width=mix(path.width,gap,uStep==0 ? 1. : 1.-exp(-dt/.19));
-    float rate=mix(.49,1.,smoothstep(16.,112.,gap));
-    float span=distance(node(path.a),node(path.b));
-    float nearTurn=min(path.t,1.-path.t)*span;
+    float span=distance(path.a,path.b);
+    float gap=room(path.lane);
+    gap=mix(min(path.entry,gap),gap,smoothstep(35.,296.,path.t));
+    gap=mix(min(room(path.next),gap),gap,smoothstep(20.,278.,span-path.t));
+    path.width=mix(path.width,gap,spawn ? 1. : 1.-exp(-dt/.19));
+    float rate=mix(.61,1.,smoothstep(16.,112.,gap));
+    float pass=0.;
+    vec2 dir=(path.b-path.a)/span;
+    for (int j=0;j<6;j++) {
+        if (j==n || track[j].lane!=path.lane) continue;
+        float ahead=dot(pose[j].xy-f.pos,dir);
+        float space=pose[j].z+pose[n].z;
+        float near=1.-smoothstep(.52*space,1.35*space,abs(ahead));
+        if (dot(track[j].b-track[j].a,dir)<0.) pass=max(pass,near);
+        else if (ahead>0.) rate*=1.-.87*near;
+    }
+    float bias=mix(.059*tanh(3.5*pan[n%3]),.195,pass);
+    path.bias=mix(path.bias,bias,1.-exp(-dt/.21));
+    float nearTurn=min(path.t,span-path.t);
     float arc=1.-.34*(1.-smoothstep(4.,gap*1.25,nearTurn));
-    path.t+=dt*f.speed*rate*arc/span;
-    if (path.t>=1.) {
-        path.t-=1.;
-        path.prev=path.a;
+    path.t+=dt*f.speed*max(.09,rate)*arc;
+    if (path.t>=span) {
+        path.t-=span;
+        path.before=(path.b-path.a)/span;
         path.a=path.b;
-        path.b=path.next;
-        path.decision=fract(path.decision*.63+.75487767+drive[n]*3.1+pan[n]*2.3+f.power*7.84);
-        path.next=choose(path.b,path.a,n,path.decision);
+        path.entry=room(path.lane);
+        path.lane=path.next;
+        path.decision=fract(path.decision*.63+.75487767+drive[n%3]*3.1+pan[n%3]*2.3+f.power*7.84);
+        turnAt(n,path,path.after);
     }
     vec4 guide=run(path,0.);
     vec2 delta=guide.xy-f.pos;
-    float drift=min(length(delta),dt*min(1000.,409.+4.*length(delta)));
+    float drift=min(length(delta),dt*min(1000.,509.+4.*length(delta)));
     f.pos+=delta*(drift/max(.001,length(delta)));
     float correction=wrap(atan(guide.w,guide.z)-f.heading);
     float turn=clamp(correction/max(.0001,dt),-7.,7.);
     f.turn=mix(f.turn,turn,1.-exp(-dt/.11));
     f.heading=wrap(f.heading+clamp(correction,-dt*7.,dt*7.));
-    path.contact=mix(path.contact,1.-smoothstep(12.,200.,length(delta)),uStep==0 ? 1. : 1.-exp(-dt/.17));
+    path.contact=mix(path.contact,1.-smoothstep(12.,200.,length(delta)),spawn ? 1. : 1.-exp(-dt/.17));
 }

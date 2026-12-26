@@ -5,8 +5,8 @@ glow = 0
 params.cream = 0
 params.edition = 0
 buffers.Timing = 160
-buffers.State = 16384
-buffers.Traces = 8192
+buffers.State = 32768
+buffers.Traces = 13440
 buffers.Hairs = "bristles.bin"
 textures.paper = { size=[3840,2160], format="rgba8" }
 textures.wet = { size=[1920,1080] }
@@ -16,7 +16,7 @@ textures.stain = { size=[1920,1080] }
 init = [{ frag="stock.frag", target=["paper"] }]
 step = [
   { comp="step.comp" },
-  { vert="quill.vert", frag="quill.frag", mode="strip", blend="max", vertices=4, instances=3840, indirect=0, target=["wet"] },
+  { vert="quill.vert", frag="quill.frag", mode="strip", blend="max", vertices=4, instances=13440, indirect=0, target=["wet"] },
   { frag="flow.frag", target=["wash","stain"], swap=[["wet","wash"],["dry","stain"]] },
 ]
 draw = [{ frag="print.frag" }]

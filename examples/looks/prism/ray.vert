@@ -5,7 +5,6 @@ uniform sampler2D packet;
 out vec3 energy;
 out float dist;
 
-const float pi = 3.14159265;
 float hash(float n) {
     uint v = uint(n) * 7211171u + 47913u;
     v = (v ^ (v >> 17)) * 1856167u;
@@ -43,67 +42,34 @@ vec3 tone(float f, float d) {
     return mix(dye(f), dye(band), note);
 }
 
-vec2 guide(int branch, float s, float f, float side, int ch, out vec2 n) {
-    float entry = clamp(beamY, lens.y - .63 * lens.w, lens.y + .63 * lens.w);
-    float gap = clamp(2160. - route.y, 12., 106.);
-    float r = min(route.x * .4, gap * .44);
-    float roof = route.y + gap * .51;
-    vec2 elbow = vec2(route.x - 10., roof - r);
-    float from = route.x + max(0., elbow.y - entry);
-    float x = s - 88.;
+vec2 guide(Guide g, float t, float f, float side, int ch, out vec2 n) {
+    vec2 axis = g.line.zw - g.line.xy;
+    float run = length(axis);
+    t = smoothstep(0., 1., t);
+    vec2 pos = mix(g.line.xy, g.line.zw, t);
+    n = axis.x > 0. ? vec2(0., 1.) : vec2(1., 0.);
+    vec2 ends = run * vec2(t, 1. - t);
+    vec2 arc = max(vec2(0.), abs(g.turn) - ends) / max(vec2(.001), abs(g.turn));
+    vec2 bend = g.turn * arc * arc * .25;
+    pos += n * (bend.x + bend.y) + n.yx * (abs(bend.x) - abs(bend.y));
+    float d = pos.x + 2160. - pos.y;
+    float knot = dot(g.knots, exp(-ends / (52. + .96 * g.gap)));
+    float open = clamp(1. - knot, 0., 1.);
     float p = 2. * f - 1.;
-    float z = hash(gl_InstanceID / 2) * 2. - 1.;
-    float d, weight;
-    vec2 pos;
-    float colour = 1.;
-    if (branch == 0) {
-        float u = min(1., s / 60.);
-        float turn = clamp((s - 60.) / 28., 0., 1.);
-        float run = max(0., x) / 104. * (2160. * uSize.x / uSize.y - elbow.x + 12.);
-        d = mix(route.x, from, u) + r * turn * 1.57 + run;
-        n = vec2(-cos(turn * 1.5708), sin(turn * 1.5708));
-        pos = vec2(elbow.x + run, mix(entry, elbow.y, u)) + n * r;
-        float launch = 1. - u;
-        pos.x += launch * (r + 10.);
-        float facet = sin(pi * u);
-        float bend = .55 + .21 * sin(phase * .82) + .63 * z * facet + .42 * z * z;
-        float ghost = float(z < -.65);
-        float mirrored = -.64 * r * sin(2. * pi * u) * ghost;
-        pos += n * (r * .78 * facet * bend + 5. * side * wide * (1. - turn) + mirrored);
-        colour = smoothstep(.03, .88, turn);
-        float a = run * .0031;
-        float shape =
-            sin(a + .63 * phase) * .21 + (.31 * p + .095 * z) * cos(a * .64 + .4 * phase) + .105 * p * p;
-        float knot = 1. - .86 * fork * exp(-abs(route.z - pos.x) * .007);
-        float fan = .39 * p - .13 * z + .073 * z * z;
-        float lensing = sin(.006 * run + .23 * sin(phase)) * (.95 - 2. * ghost);
-        float folded = fan * lensing + .12 * ghost;
-        shape = mix(shape, folded, exp(-run * .0013));
-        pos.y += gap * shape * (1. - exp(-run * .012)) * knot;
-        pos += n * gap * .094 * sin(pi * turn) * (z - .4 * z * z);
-        d += p * min(86., .067 * run);
-        float focus =
-            1. + 2.6 * pow(sin(pi * turn) * sin(pi * turn), 3.) + .62 * exp(-abs(run - 470.) * .012);
-        weight = mix(.095, .34, colour) * (.58 + .52 * knot) * focus;
-    } else {
-        float bend = branch == 1 ? fork : split;
-        float start = from + r * 1.57 + route.z - elbow.x;
-        float length = branch == 1 ? roof : 2160. * uSize.x / uSize.y - route.z;
-        float run = length * s / 192.;
-        d = start + (branch == 1 ? 0. : roof - route.w) + run;
-        n = branch == 1 ? vec2(1., 0.) : vec2(0., 1.);
-        pos =
-            vec2(route.z, branch == 1 ? roof : route.w) + (branch == 1 ? vec2(0., -run) : vec2(run, 0.));
-        pos += n * (p * 6. + 1.4 * z + 1.6 * sin(run * .006 + phase + p));
-        weight = .08 * bend * smoothstep(1., 48., run);
-        if (branch == 1) weight *= 1. - .59 * split * exp(-abs(pos.y - route.w) * .018);
-    }
+    float z = 2. * hash(f * 197.) - 1.;
+    float sway = .0032 * d + .55 * phase;
+    float folded = sin(.0053 * d + .4 * sin(phase)) * (z < -.61 ? -.82 : 1.);
+    float fan = p * .34 + .085 * z + .05 * side * wide + .07 * p * p;
+    pos += n * g.gap * open * (.17 * sin(sway) + fan * folded);
+    n = normalize(n + n.yx * dot(arc * sign(g.turn), vec2(1., -1.)));
+    d += 78. * p;
     vec4 pulse = sound(d);
-    float head = pulse.x * pulse.x;
-    float balance = mix(1., mix(.48, 3.1, smoothstep(.18, .69, f)), pressure * colour);
-    float gain = (mix(.006, .00035, pressure) + head * (3.3 - 2.7 * pressure)) * balance;
-    energy = mix(vec3(.68, .9, 1.), tone(f, d), colour) * weight * voice(f, d, ch) * gain * tiled *
-             (1. + fill * 1.4);
+    float head = pulse.x * (.38 + .62 * pulse.x);
+    float balance = mix(1., mix(.48, 3.1, smoothstep(.18, .69, f)), pressure);
+    float gain = mix(.03, .008, pressure) + head * mix(2.15, .72, pressure);
+    float weight = mix(.19, .62, smoothstep(14., 95., g.gap)) * (.45 + .55 * open + dot(arc, arc));
+    float light = g.light * mix(.045, 1., tiled) * weight * (48. / float(rays));
+    energy = tone(f, d) * voice(f, d, ch) * balance * gain * light * (1. + 1.8 * fill);
     return pos;
 }
 
@@ -134,7 +100,7 @@ void refractPanes(vec2 origin, float travel, float f, inout vec2 pos, inout vec2
         float after = travel - toFace - remaining;
         vec2 b = a + remaining * ray;
         pos = b + min(0., after) * ray + max(0., after) * beyond;
-        hue *= 1. + amount * (5.3 * exp(-abs(after) * .011) - .12);
+        hue = min(vec3(8.), hue * (1. + amount * (5.3 * exp(-abs(after) * .011) - .12)));
         origin = b;
         travel = after;
         dir = after < 0. ? ray : beyond;
@@ -155,6 +121,7 @@ void optic(float t, float f, float p, float side, out vec2 pos, out vec2 n, out 
     float angle = -.245 - .54 * y + .31 * desk + .088 * sin(.79 * phase) -
                   spread * (.87 * p + .61 * p * p + .13 * p * p * p + .069 * (f - .48)) +
                   .004 * side * wide;
+    if (grip < 1.) source.y = mix(heightAt(source.x) + side * 7. * wide, source.y, grip);
     vec2 dir = vec2(cos(angle), sin(angle));
     vec2 ab;
     hue = vec3(1.);
@@ -192,11 +159,12 @@ void optic(float t, float f, float p, float side, out vec2 pos, out vec2 n, out 
         hue *= (.49 + .69 * spread) * (1. + 1.64 * fill + lift * .57);
     else
         hue *= 1. + .84 * fill;
+    hue *= grip * grip;
     n = normalize(vec2(-ab.y, ab.x));
 }
 
 void main() {
-    int i = uKind == 0 ? gl_InstanceID % 96 : gl_InstanceID;
+    int i = uKind == 0 ? gl_InstanceID % rays : gl_InstanceID;
     int ch = i & 1;
     float side = ch == 0 ? 1. : -1.;
     dist = 2. * float(gl_VertexID & 1) - 1.;
@@ -204,11 +172,12 @@ void main() {
     vec2 pos, n;
     float path;
     if (uKind == 0) {
-        float f = (float(i / 2) + .5) / 48.;
-        pos = guide(gl_InstanceID / 96, float(gl_VertexID / 2), f, side, ch, n);
-        halfWidth = 3. + 3.32 * hash(i);
-    } else {
-        float f = (float(i / 2) + .5) / 448.;
+        int band = (19 * i + 10) % 48;
+        float f = (float(band) + .5) / 48.;
+        pos = guide(guides[gl_InstanceID / rays], float(gl_VertexID / 2) / 64., f, side, ch, n);
+        halfWidth = 3.8 + 4.3 * hash(band);
+    } else if (i < fanRays) {
+        float f = (float(i / 2) + .5) / float(fanRays / 2);
         float p = 2. * fract(float(i / 2) * .618034 + .086 * hash(i / 2)) - 1.;
         float t = float(gl_VertexID / 2) / 48.;
         vec3 hue;
@@ -217,6 +186,15 @@ void main() {
         float blur = 1. + shutter * smoothstep(.25, .68, t);
         halfWidth = (3.1 + 4.3 * hash(i)) * (.69 + .84 * pulse.z + .49 * pulse.x) * blur;
         energy = hue * voice(f, path, ch) * 1.16 / blur;
+    } else {
+        float f = (float(i - fanRays) + .5) / float(freeRays);
+        float x = mix(-20., 2160. * uSize.x / uSize.y + 20., float(gl_VertexID / 2) / 48.);
+        pos = vec2(x, heightAt(x) + (hash(i) - .5) * .014 * x + side * 7. * wide);
+        n = vec2(0., 1.);
+        vec4 pulse = sound(x);
+        halfWidth = (4. + 3. * hash(i)) * (.8 + .75 * pulse.z);
+        float light = (.42 + 2.8 * pulse.x * pulse.x) * (1. - grip) * (1. - grip);
+        energy = vec3(.32, .39, .47) * voice(f, x, ch) * light;
     }
     float aa = max(1., 2160. / uSize.y * .45);
     pos += n * (halfWidth * aa * dist);

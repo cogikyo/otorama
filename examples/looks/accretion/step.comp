@@ -8,6 +8,54 @@ layout(rgba32f) writeonly uniform image2D record;
 shared vec2 stereo[48];
 shared float subs[48];
 shared vec3 force[48];
+const int edges = 2 * (1 + uWindows.length());
+shared float columns[edges];
+shared float rows[edges];
+shared vec4 strips[edges - 1];
+
+vec2 corner(int index) {
+    if (index < 2) return vec2(index);
+    vec4 w = uWindows[index / 2 - 1];
+    return w.xy + float(index % 2) * w.zw;
+}
+
+void survey(int i) {
+    int n = 2 * uCount + 2;
+    if (i < n) {
+        vec2 a = corner(i);
+        ivec2 slot = ivec2(0);
+        for (int j = 0; j < n; ++j) {
+            vec2 b = corner(j);
+            slot += ivec2(j < i ? lessThanEqual(b, a) : lessThan(b, a));
+        }
+        columns[slot.x] = a.x;
+        rows[slot.y] = a.y;
+    }
+    barrier();
+    if (i >= n - 1) return;
+    float dy = rows[i + 1] - rows[i];
+    float y = rows[i] + .5 * dy;
+    float middle = clamp(rows[i + 1], .08, .92) - clamp(rows[i], .08, .92);
+    vec4 stats = vec4(0.);
+    for (int j = 0; j < n - 1 && dy > 0.; ++j) {
+        float dx = columns[j + 1] - columns[j];
+        if (dx <= 0.) continue;
+        float x = columns[j] + .5 * dx;
+        float shade = 0.;
+        for (int k = 0; k < uCount; ++k) {
+            vec4 w = uWindows[k];
+            vec2 p = vec2(x, y) - w.xy;
+            if (min(p.x, p.y) >= 0. && all(lessThan(p, w.zw))) shade = max(shade, uWindowInfo[k].y);
+        }
+        float area = dx * dy;
+        float exposed = (1. - shade) * area;
+        float left = clamp(columns[j], .08, .92);
+        float right = clamp(columns[j + 1], .08, .92);
+        float interior = (1. - shade) * middle * (right - left) * (left + right - 1.);
+        stats += vec4(area * shade, interior, exposed * (2. * vec2(x, y) - 1.));
+    }
+    strips[i] = stats;
+}
 
 float settle(float value, float target, float tau) {
     if (uStep == 0 || abs(value - target) < .0001) return target;
@@ -38,28 +86,35 @@ void rhythm(vec3 attack) {
 }
 
 void camera() {
-    float area = 0., lean = 0.;
+    vec4 view = vec4(0.);
+    for (int i = 0; i <= 2 * uCount; ++i)
+        view += strips[i];
+    float lean = 0.;
     for (int i = 0; i < uCount; ++i) {
         vec4 w = uWindows[i];
         float a = w.z * w.w * uWindowInfo[i].y;
-        area += a;
         lean += (2. * w.x + w.z - 1.) * a * uWindowInfo[i].z;
     }
-    focus = settle(focus, lean, .24);
-    cover = settle(cover, min(area, 1.), .24);
-    tilt = settle(tilt, cover, .37);
+    focus = settle(focus, lean, .92);
+    cover = settle(cover, clamp(view.x, 0., 1.), .52);
+    tilt = settle(tilt, cover, 1.85);
+    float channel = clamp(view.y * 500., -1., 1.) * smoothstep(.56, .81, view.x);
+    vec2 margins = clamp(view.zw * vec2(13., 15.), -1., 1.);
+    centre.x = settle(centre.x, .574 + .009 * lean + .012 * margins.x + .014 * channel, 1.35);
+    centre.y = settle(centre.y, .578 + .012 * margins.y - .026 * cover, 1.35);
+    veil = smoothstep(.30, .88, cover);
     float opening = smoothstep(0., .53, since) * exp(-max(0., since - .5) / 2.3) * speed;
     shutter = tension * speed * smoothstep(.19, .402, power);
-    centre = vec2(.574 + .016 * focus, .578 + .020 * tilt);
     hole = .215 + .041 * opening;
-    bank = .362 - .042 * tilt + .048 * focus;
-    incline = .184 + .041 * tilt - .054 * shutter + .041 * opening;
+    bank = .362 - .073 * tilt + .019 * focus;
+    incline = .184 + .068 * tilt - .054 * shutter + .041 * opening;
     strength = smoothstep(0., .63, power) * speed;
     exposure = 1. - .47 * cover;
 }
 
 void main() {
     int i = int(gl_LocalInvocationID.x);
+    survey(i);
     stereo[i] = texelFetch(uGlide, ivec2(i, 0), 0).rg;
     float sub = 0.;
     vec3 flux = vec3(0.);
@@ -96,8 +151,7 @@ void main() {
     speed = smoothstep(0., 1., spin);
     elapsed += double(speed) / 60.lf;
     driftTime += double(speed * (.38 + .62 * activity)) / 60.lf;
-    double rows = double(imageSize(record).y);
-    turn = float(mod(elapsed * 60.lf, rows));
+    turn = float(mod(elapsed * 60.lf, double(imageSize(record).y)));
     treble = settle(treble, highs / 16., .13);
     power = mix(avg / 48., power, exp(-uDt / .25));
     rhythm(sqrt(attack));

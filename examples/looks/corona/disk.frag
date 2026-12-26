@@ -2,18 +2,21 @@
 #include "light.glsl"
 #include "state.glsl"
 in vec2 uv;
+uniform sampler2D distanceMap;
 out vec4 color;
 
 void main() {
     vec2 rel = uv * screen - box.xy;
-    vec2 q = abs(rel) - box.zw + radius;
-    float d = length(max(q, vec2(0))) + min(max(q.x, q.y), 0.) - radius;
+    float d = edgeDistance(uv * screen, box);
+    float walls = texture(distanceMap, uv).r;
     float edge = max(1., 2160. / uSize.y);
     float fade = mix(smoothstep(56., 181., d), smoothstep(15., 1630., d), room);
     float shade = mix(.98, mix(.055, .55, room), fade);
     float contact = .87 * (1. - smoothstep(0., mix(29., 154., room), d));
     shade = mix(shade, contact, paper());
     shade = mix(1., shade, smoothstep(-edge, edge, d));
+    float opening = smoothstep(32., 195., walls - max(0., d)) * (1. - free);
+    shade *= 1. - .95 * opening;
     float incidence = max(0., dot(rel / box.zw, vec2(-0.8, 0.6)));
     vec3 glint = (.42 * glass.body + .105 * glass.sky) * (0.20 + incidence * incidence) * free;
     if (abs(d) < 120. && free > .02) {

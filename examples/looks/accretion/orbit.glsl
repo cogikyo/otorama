@@ -34,7 +34,9 @@ vec2 project(float radius, float az, float lift, bool echo) {
     vec2 p = normalize(q) * (b + .5 * back * (sqrt(gap * gap + .00021) - gap));
     p.y += lift * (1. - back);
     if (echo) p = ring * (hole + 0.005 + (radius - hole - .035) * 0.058 + lift * 0.18);
-    return mat2(cos(bank), sin(bank), -sin(bank), cos(bank)) * p;
+    p = mat2(cos(bank), sin(bank), -sin(bank), cos(bank)) * p;
+    p.x -= .26 * tilt * smoothstep(.29, 1.1, p.x);
+    return p;
 }
 
 bool expose(int id, bool silk, float sampleArc, out Sprite star, out bool soft) {
@@ -193,8 +195,24 @@ bool expose(int id, bool silk, float sampleArc, out Sprite star, out bool soft) 
         float cut = smoothstep(0., 0.12, since) * (1. - smoothstep(0.52, 1.98, since));
         light = vec3(1., 0.94, 0.84) * cut * speed * (0.016 + mass * mass * 1.8);
     }
+    if (veil > 0.) {
+        float heat = .16 + .84 * smoothstep(.2, .37, t);
+        if (echo || knot || blast)
+            heat *= .13;
+        else {
+            float quiet = 1. - smoothstep(.21, .71, strength);
+            float outer = smoothstep(.54, .78, t);
+            float middle = smoothstep(.24, .46, t) * (1. - outer);
+            float turnLight = smoothstep(.65, .96, pos.x);
+            light *=
+                1. + veil * ((1.6 * quiet + turnLight * 4.) * outer + middle * (1. + 2.3 * quiet));
+            float fill = (.072 + quiet * .088 + .09 * rush) * (.32 + spark) * mass * mass;
+            light += veil * beam * fill * (middle + (.27 + 1.47 * turnLight) * outer) * hue;
+        }
+        light *= mix(1., .018 + .982 * heat * smoothstep(.125, .37, length(p)), veil);
+    }
     light *= visibility * exposure;
     light *= min(1., width * (uSize.y / 2160.) / px);
     star.tint.rgb = light;
-    return true;
+    return silk || any(greaterThan(light, vec3(.0001)));
 }

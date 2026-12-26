@@ -52,19 +52,14 @@ vec2 mode(vec4 a, float grit, float t) {
     return p;
 }
 
-float capture(vec2 p, vec4 b) {
-    vec2 q = p-.5*size;
-    float angle = atan(q.y,q.x)/tau + .036*(b.w-.5);
-    return fract(angle+.375);
-}
-
-vec2 bank(int i, float seed, vec4 b, float grit, float t) {
+vec2 bank(int i, float seed, vec4 b, float grit) {
     vec4 r = uWindows[i]*size.xyxy;
-    bool vertical = fract(seed*2.)>.5;
     bool far = seed>.5;
+    float along=fract(2.*seed)*(r.z+r.w+80.);
+    bool vertical=along>r.z+40.;
+    if(vertical) along-=r.z+40.;
     float span = vertical?r.w:r.z;
-    float u = fract(seed*4.);
-    float s = (far ? 1.-u : u)*(span+40.)-20.;
+    float s = (far ? span+40.-along : along)-20.;
     float turn = s-clamp(s,0.,span);
     float bend = 1.-smoothstep(0.,76.,min(s,span-s));
     s = clamp(s,0.,span);
@@ -80,40 +75,39 @@ vec2 bank(int i, float seed, vec4 b, float grit, float t) {
         if(d>=0. && dot(abs(q)-.5*other.zw,abs(n.yx)) < 0.) room=min(room,d);
     }
     float x = dot(p,abs(n.yx));
-    float phase = tau*x/442. + .84*sin(x/137.+rotation.z) + .72*bass + 1.35*pan;
-    phase += mix(sin(.008*x+first.w)*1.5,sin(.008*x+second.w)*1.5,t);
-    float signWave=(far!=vertical ? 1.:-1.);
-    float distance=abs(s-span*.5+pan*200.)-float(kickAge)*61.;
-    float swell=exp2(-distance*distance*.000044)*rhythm;
-    float crest = .5+.5*cos(phase+.55*sin(phase)+rotation.w*signWave);
-    float h = 10.+crest*(51.+36.*drive)*(.71+.29*sin(.83*phase+rotation.y));
-    if(b.y<.36) h=8.+9.*sin(phase*1.4+.5-rotation.x);
-    h+=swell*(27.+15.*crest);
-    h += grit*(12.+12.*crest)+5.*cos(x*.032+treble*2.);
-    if(room<38.) {
-        if(room>24.) p-=abs(n.yx)*.87*(fract(x/pitch+.5)-.5)*pitch;
-        h = room*.5+grit*12.;
-    } else h *= min(1., room/95.);
-    h = mix(h,min(22.,room*.54)+grit*13.,bend);
+    float phase=x+21.*sin(.014*x)+8.*sin(.031*x);
+    float note=phase*tau/284.;
+    float arch=sin(note);
+    float piano=32.+24.*arch*(b.y<.47 ? 1. : -1.)+6.*sin(.038*x)+grit*9.;
+    float fold=phase*tau/186.;
+    float teeth=abs(sin(.5*fold));
+    float metal=13.+37.*teeth*teeth*teeth+(b.y<.38 ? 20. : 0.)+grit*21.;
+    float wave=phase*tau/539.;
+    float swell=.5+.5*cos(wave-.76*cos(wave));
+    float dune=12.+swell*(71.+18.*sin(.006*x))+grit*(12.+18.*swell);
+    if(b.y<.34) dune=11.+grit*15.+7.*sin(wave+.72);
+    float h=dot(imprint,vec3(piano,metal,dune))*min(1.,room/92.);
+    float seam=1.-smoothstep(31.,53.,room);
+    float gap=max(30.,pitch*dot(imprint,vec3(.76,.68,1.14)));
+    float offset=mod(x+.5*gap,gap)-.5*gap;
+    float pair=(b.y<.46 ? 1. : -1.)*7.*imprint.y;
+    float stagger=(b.y<.23 ? 1. : 0.)*.29*gap*imprint.z;
+    p+=abs(n.yx)*seam*(pair+stagger-offset*(1.-12./gap));
+    h=mix(h,room*.5+grit*10.,seam);
+    h=mix(h,min(22.,room*.54)+grit*13.,bend*(1.-seam));
     float arc = turn*tau/160.;
     vec2 normal = n*cos(arc) + abs(n.yx)*sin(arc);
     return p+normal*max(2.,h);
 }
 
-vec2 confine(vec2 p) {
-    for(int j=0;j<channels;j++) {
-        vec4 slit=slits[j];
-        bool vertical=slit.w>0.;
-        float halfGap=abs(slit.w);
-        vec2 a=vertical?p:p.yx;
-        if(abs(a.x-slit.x)>halfGap+11. || a.y<slit.y || a.y>slit.z) continue;
-        float strength=(1.-smoothstep(13.,21.,halfGap))*(1.-smoothstep(halfGap+4.,halfGap+11.,abs(a.x-slit.x)));
-        float origin=(vertical?1080.:1920.)+.31*pitch*sin(rotation.w);
-        float phase=fract((a.y-origin)/pitch+.5)-.5;
-        a.y-=strength*(pitch-12.)*phase*(1.-smoothstep(.495,.5,abs(phase)));
-        p=vertical?a:a.yx;
+float roomForPlate(vec2 p) {
+    float room=1.;
+    for(int i=0;i<uCount;i++) {
+        vec4 r=uWindows[i]*size.xyxy;
+        vec2 d=abs(p-r.xy-.5*r.zw)-.5*r.zw;
+        room=min(room,mix(1.,smoothstep(136.,225.,max(d.x,d.y)),uWindowInfo[i].y));
     }
-    return p;
+    return room;
 }
 
 void main() {
@@ -122,15 +116,18 @@ void main() {
     vec4 a = randoms[id*2u], b = randoms[id*2u+1u];
     float grit = (a.z+a.w+b.x-1.5)*(.43+.7*pow(b.w,4.)+3.*pow(b.w,19.));
     float t = smoothstep(0.,1.,crossing);
-    int slot = id<72000u ? int(id)/24000 : 3+(int(id)-72000)/6400;
-    int i = slot<16 ? slots[slot] : -1;
+    int i=-1;
+    if(int(id)<ends[15]) {
+        for(int j=0;j<16;j++) {
+            if(int(id)<ends[j]) { i=slots[j]; break; }
+        }
+    }
     bool clamped = i>=0;
     vec3 p=vec3(0.), v=vec3(0.);
-    float seed=a.x;
+    float seed=fract(float(id%1536u)/1536.+.015*b.z);
     if(uStep!=0) {
         p = vec3(g[id].facet.zw,g[id].pos.z);
         v = g[id].vel.xyz;
-        if(clamped) seed = g[id].vel.w>0. ? g[id].vel.w-1. : capture(p.xy,b);
         if(!clamped && g[id].vel.w>0.) {
             vec2 q = (p.xy-.5*size)/stretch;
             a.x = fract((atan(q.y,q.x)-.15*pan)/tau + (b.x-.5)*.036);
@@ -142,18 +139,18 @@ void main() {
             v.z = 185.*b.z;
         }
     }
-    vec2 target = clamped ? bank(i,seed,b,grit,t) : mode(a,grit,t);
+    vec2 target = clamped ? bank(i,seed,b,grit) : mode(a,grit,t);
     if(uStep==0) p.xy = target;
     float driveSpeed = mix(12.,23.,drive);
-    float omega = (clamped ? mix(9.,34.,uWindowInfo[i].y):driveSpeed)*(.83+.35*b.y);
-    float lift = max(0.,(strike-.28)*1.39);
+    float omega = (clamped ? mix(9.,23.,uWindowInfo[i].y):driveSpeed)*(.83+.35*b.y);
+    float lift = clamped ? pressure*.42 : max(0.,(strike-.28)*1.39);
     if(lift>0. && p.z == 0. && v.z==0.) {
         float phase=dot(p.xy,vec2(.0061,.0042))+rotation.w*2.;
         float impact=.5+.5*cos(phase+1.1*sin(phase*.55+rotation.y));
         float share=lift*lift*mix(1.,.12+.73*impact,rhythm);
-        if(strike>=.99 || fract(a.x*1423.+b.x+rotation.z)<share) {
+        if((!clamped && strike>=.99) || fract(a.x*1423.+b.x+rotation.z)<share) {
             float force=lift*mix(1.,.62+.36*impact,rhythm);
-            if(clamped) force*=.77;
+            if(clamped) force*=.32;
             v.z=(178.+753.*force)*(.53+.78*b.x);
             v.xy+=force*662.*(vec2(a.z,b.y)-.5);
         }
@@ -167,10 +164,19 @@ void main() {
     vec2 delta = target-p.xy;
     vec2 dv = (delta*omega-1.64*v.xy)*omega;
     v.xy += dv*uDt*mix(1.,.08,smoothstep(0.,24.,p.z));
+    if(clamped) {
+        float speed=max(840.,5700.-float(quiet)*160.);
+        v.xy*=min(1.,speed/max(1.,length(v.xy)));
+    }
     if(length(delta)<.48 && length(v.xy)<8.) v.xy=vec2(0.);
     p.xy += v.xy*uDt;
     float radius = .91+1.39*b.z*b.z+.52*b.x;
     float albedo = .48+1.35*a.w*a.w;
     vec2 raised=p.xy+(p.xy-.5*size)*(.00098*p.z)+vec2(0.,.5076*p.z);
-    g[id] = Grain(vec4(confine(raised),p.z,radius),vec4(v,clamped ? seed+1. : 0.),vec4(albedo,b.y,p.xy));
+    if(!clamped) radius*=roomForPlate(raised);
+    if(uStep>0 && quiet<12) {
+        float previous=g[id].pos.w;
+        radius=clamp(radius,max(0.,previous-.35),previous+.35);
+    }
+    g[id] = Grain(vec4(raised,p.z,radius),vec4(v,float(clamped)),vec4(albedo,b.y,p.xy));
 }

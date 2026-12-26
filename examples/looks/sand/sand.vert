@@ -11,7 +11,7 @@ out vec2 face;
 void main() {
     uint id=uKind==0 ? uint(gl_VertexID) : flight[gl_InstanceID];
     Grain grain = g[id];
-    if(uKind==0 && grain.pos.z>0.) {
+    if((uKind==0 && grain.pos.z>0.) || grain.pos.w<.05) {
         gl_Position=vec4(0.,0.,2.,1.);
         gl_PointSize=1.;
         return;
@@ -40,4 +40,13 @@ void main() {
     float key=1.09-.41*uv.x+.22*uv.y;
     pigment=tint*grain.facet.x*key*(vec3(.055,.082,.148) + 2.57*mix(light.g,.68,near));
     sparkle=8.*pow(grain.facet.y,10.)*mix(.45+.55*light.b,1.,near);
+    if(grain.vel.w>0.) {
+        float side=dot(grain.pos.xy,vec2(.007,.009));
+        float brush=dot(lampPhase,vec2(cos(side),sin(side)));
+        float glow=.31+.31*brush+.28*spectrum.x+.21*spectrum.z;
+        vec3 hue=mix(vec3(1.,.94,.82),colorant,glow*(.29+.55*facet));
+        if(id%40u==0u) hue=colorant;
+        pigment=hue*(.8+.2*grain.facet.x)*key*(vec3(.058,.075,.111)+(1.58+.38*brush)*light.g);
+        sparkle*=.38;
+    }
 }

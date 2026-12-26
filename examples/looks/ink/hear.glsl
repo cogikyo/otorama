@@ -113,6 +113,7 @@ void hear(){
         if(abs(change)>3.) handed=sign(change);
     } else if(previous>.00045) hold=min(3.,hold+uDt);
     else hold*=.81;
+    attackNote=age<.13 && strongest>.0008 && abs(candidate-note)>2. ? candidate : note;
     jumps=mix(jumps,abs(change)>.1 ? 1. : 0.,.047);
     float stable=smoothstep(.12,.64,hold);
     turn=mix(turn,handed*(.19+1.14*stable)+.74*(note-81.)/42.+pan*.48,.073);

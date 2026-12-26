@@ -23,6 +23,12 @@ struct Glass {
     vec3 gold;
 };
 
+struct Pane {
+    vec4 rect;
+    vec4 inset;
+    float id;
+};
+
 layout(std430)
 #ifndef UPDATE
     readonly
@@ -55,13 +61,22 @@ layout(std430)
     int flare;
     Pulse pulses[6];
     vec2 raw[48];
-    vec2 rows[history][48];
+    vec2 rows[history * 48];
     Glass glass;
+    float recess;
+    int paneCount;
+    Pane panes[16];
 };
 
 float paper() { return smoothstep(.1, .55, wall_luma); }
 
 float inkWidth(float spread) { return paper() * mix(.85, .36, spread); }
+
+float edgeDistance(vec2 p, vec4 rect) {
+    float r = min(radius, min(rect.z, rect.w));
+    vec2 q = abs(p - rect.xy) - rect.zw + r;
+    return length(max(q, vec2(0.))) + min(max(q.x, q.y), 0.) - r;
+}
 
 float folded(float origin) {
     float side = origin < 0. ? vertical : 1. - vertical;

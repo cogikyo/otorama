@@ -7,6 +7,7 @@ layout(local_size_x=64) in;
 layout(rgba32f) writeonly uniform image2D trail;
 shared vec4 power[64];
 shared vec2 stereo[48];
+shared float left[32], bottom[32], areas[32];
 
 void measure(int lane) {
     vec4 sum = vec4(0.);
@@ -80,7 +81,7 @@ void changes(vec3 bands) {
     evidence = clamp(evidence+(strong && crossing && age>4.75 ? uDt : -2.*uDt),0.,.12);
     float mass = smoothstep(.25,.69,level)*smoothstep(.11,.44,support);
     vigor = follow(vigor,mass,press.w<.012 ? .14 : .37);
-    if (evidence>=.115) turnTo(nextPrint(delta),0);
+    if (evidence>=.115) turnTo(nextPrint(delta),working>.01 || uCount>0 ? 2 : 0);
     bool delicate = stock==etchedStock;
     bool shiftRegister = delicate ? (wipe==1 || previous<0) && vigor>.72 : vigor<.09;
     registration = clamp(registration+(shiftRegister && present>.025 ? uDt : -2.*uDt),0.,3.);
@@ -91,17 +92,53 @@ void changes(vec3 bands) {
     }
 }
 
+vec2 corner(int edge) {
+    vec4 box = uWindows[edge/2];
+    return (edge&1)==0 ? box.xy : box.xy+box.zw;
+}
+
+void survey(int lane) {
+    int count = 2*uCount;
+    if (lane<count) {
+        vec2 p = corner(lane);
+        ivec2 place = ivec2(0);
+        for (int j=0; j<count; ++j) {
+            vec2 q = corner(j);
+            place += ivec2(j<lane ? lessThanEqual(q,p) : lessThan(q,p));
+        }
+        left[place.x] = p.x;
+        bottom[place.y] = p.y;
+    }
+    barrier();
+    if (lane+1>=count) return;
+    float dx = left[lane+1]-left[lane];
+    float column = 0.;
+    for (int k=1; k<count; ++k) {
+        float dy = bottom[k]-bottom[k-1];
+        if (dx<=0. || dy<=0.) continue;
+        vec2 p = vec2(left[lane],bottom[k-1]);
+        float a = 0.;
+        for (int j=0; j<uCount; ++j) {
+            vec4 w = uWindows[j];
+            if (all(greaterThanEqual(p,w.xy)) && all(lessThan(p,w.xy+w.zw)))
+                a = max(a,uWindowInfo[j].y);
+        }
+        column += dy*a;
+    }
+    areas[lane] = dx*column;
+}
+
 void desktop() {
     float area = 0., top = 0.;
+    for (int i=1; i<2*uCount; ++i) area += areas[i-1];
     for (int i=0; i<uCount; ++i) {
         vec4 w = uWindows[i];
-        float a = uWindowInfo[i].y;
-        area += w.z*w.w*a;
-        if (a>.5) top = max(top,w.y+w.w);
+        top = max(top,(w.y+w.w)*smoothstep(.02,.68,uWindowInfo[i].y));
     }
     float dt = uStep==0 ? 1. : 1.-exp(-uDt/.23);
     paper.y = mix(paper.y,min(1.,area),dt);
-    occupied = smoothstep(.16,.84,paper.y);
+    occupied = mix(occupied,smoothstep(.55,.85,area),dt);
+    working = mix(working,smoothstep(0.,.135,area),dt);
     float gap = clamp((1.-top)*2160.,0.,112.);
     clearance = mix(clearance,gap,dt);
     rail = follow(rail,occupied*smoothstep(36.,72.,clearance),.16);
@@ -111,6 +148,7 @@ void desktop() {
 void main() {
     int lane = int(gl_LocalInvocationID.x);
     measure(lane);
+    survey(lane);
     barrier();
     if (lane < 16) {
         int k = lane*2+7;
@@ -167,14 +205,18 @@ void main() {
     flight.w = follow(flight.w,tanh(9.*(mid-.66))*press.w,.32);
     float pace = mix(240.*press.w+520.*mid,3650.*bass*bass+1120.*mid,vigor);
     velocity = follow(velocity,pace,.14);
-    double last = distanceFlown;
-    distanceFlown += double(velocity)/120.lf;
+    double delta = double(velocity)/120.lf;
+    distanceFlown += delta;
+    const double cycle = 628.31853071795865lf/.00038lf;
+    if (distanceFlown>=2.lf*cycle) distanceFlown -= cycle;
+    feed += delta;
     fresh = press.w<.002 ? 0. : min(4200.,fresh+velocity*uDt);
-    int advance = int(floor(distanceFlown/16.lf)-floor(last/16.lf));
+    int advance = clamp(int(feed/16.lf),0,3);
+    feed = mod(feed,16.lf);
     head = (head+256-advance)%256;
     vec2 shape = tanh(3.5*raw.zw);
     for (int i=0; i<advance; ++i) imageStore(trail,ivec2(0,(head+i)%256),vec4(shape*shape,press.z,top));
-    press.x = float(mod(distanceFlown,16.lf));
+    press.x = float(feed);
     paper.x = float(mod(distanceFlown*.00038lf,628.31853071795865lf));
     float start = exp(-float(distanceFlown)/2930.);
     flight.x = 113.+(223.+119.*vigor)*sin(paper.x*.86+.18)-560.*start;

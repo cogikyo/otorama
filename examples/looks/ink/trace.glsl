@@ -7,5 +7,5 @@ struct Stamp {
 };
 
 layout(std430) buffer Traces {
-    vec4 pen[240];
+    vec4 pen[840];
 };
