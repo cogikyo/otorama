@@ -1,0 +1,19 @@
+version = 1
+
+[[view]]
+name = "chimes"
+shader = "../shaders/chimes.frag"
+layer = "bottom"
+anchor = "top"
+width = 480
+height = 144
+attack_ms = 12
+release_ms = 255
+gain_db = -14
+tilt_db = 2.25
+
+[view.params]
+color = "#6380ec"
+pearl = "#fff0d2"
+lift = 0.68
+radius = 4.5
