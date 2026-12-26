@@ -45,6 +45,7 @@ priv fn Bar.advance(mut b: Bar, target: f32, ms: f32, attack: f32, release: f32)
 pub struct Motion {
     pub bands: Vec<f32>
     pub peaks: Vec<f32>
+    pub show_peaks: bool = true
     pub hit: f32 = 0.0
     priv bars: Vec<Bar>
     priv octaves: Vec<f32>
@@ -56,6 +57,7 @@ pub struct Motion {
     priv hit_ns: u64 = 0
     priv strength: f32 = 0.0
     priv moving: bool = false
+    priv capped: bool = false
 }
 
 pub fn Motion.new() -> Motion {
@@ -72,7 +74,7 @@ pub fn Motion.new() -> Motion {
 }
 
 pub fn Motion.active(m: Motion) -> bool {
-    m.moving
+    m.moving || (m.show_peaks && m.capped)
 }
 
 priv fn elapsed(now: u64, then: u64) -> f32 {
@@ -135,7 +137,7 @@ pub fn Motion.step(mut m: Motion, e: Engine, cutoff_ns: u64, settings: Settings)
         m.last = 0
         m.strength = 0.0
     }
-    if !m.moving && m.cursor == e.count {
+    if !m.moving && !m.capped && m.cursor == e.count {
         m.cutoff = .Some(cutoff_ns)
         return false
     }
@@ -157,6 +159,7 @@ pub fn Motion.step(mut m: Motion, e: Engine, cutoff_ns: u64, settings: Settings)
     let changed = m.hit != hit
     m.hit = hit
     m.moving = hit > 0.0
+    m.capped = false
     m.cutoff = .Some(cutoff_ns)
     let age = elapsed(cutoff_ns, m.last)
     let held = std.f32.min(age, m.block_ms + 20.0)
@@ -167,8 +170,9 @@ pub fn Motion.step(mut m: Motion, e: Engine, cutoff_ns: u64, settings: Settings)
         if age > held { bar.advance(0.0, age - held, 0.0, settings.release_ms) }
         let level = visible(bar.height)
         let cap = visible(bar.peak)
-        changed = changed || level != m.bands[i] || cap != m.peaks[i]
-        m.moving = m.moving || cap > 0.0
+        changed = changed || level != m.bands[i] || (m.show_peaks && cap != m.peaks[i])
+        m.moving = m.moving || level > 0.0
+        m.capped = m.capped || cap > 0.0
         m.bands[i] = level
         m.peaks[i] = cap
     }
