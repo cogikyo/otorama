@@ -166,7 +166,7 @@ priv fn parse_view(src: Source, index: u64, value: toml.Value) -> View fails { E
     let .Table { entries } = value else { fail src.error(prefix, "expected a [[view]] table") }
     let v = View {
         name: "", shader: "", source: "", width: -1, height: -1, line: src.at(prefix), params: []
-        settings: otorama.spectrum.Settings { attack_ms: 8.0, release_ms: 230.0, gain_db: 0.0, tilt_db: 3.0 }
+        settings: otorama.spectrum.Settings {}
     }
     for e in entries {
         let key = "$prefix.${e.key}"
@@ -214,6 +214,15 @@ priv fn parse_view(src: Source, index: u64, value: toml.Value) -> View fails { E
                     if n < -120.0 || n > 120.0 { fail src.error(key, "expected -120..120 dB") }
                     if e.key == "gain_db" { v.settings.gain_db = n } else { v.settings.tilt_db = n }
                 }
+            }
+            "smooth" => {
+                let .Some(n) = number(e.value) else { fail src.error(key, "expected a number in 0..1") }
+                if n < 0.0 || n > 1.0 { fail src.error(key, "expected a number in 0..1") }
+                v.settings.smooth = n
+            }
+            "auto_gain" => {
+                let .Bool { v: enabled } = e.value else { fail src.error(key, "expected true or false") }
+                v.settings.auto_gain = enabled
             }
             "params" => v.params = params(src, key, e.value)?
             _ => fail src.error(key, "unknown view setting; put shader inputs under [view.params]")
