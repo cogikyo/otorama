@@ -1,0 +1,320 @@
+namespace otorama.spectrum
+
+priv const STRIDE: u64 = 240
+priv const PCM: u64 = 65536
+priv const TICKS: u64 = 512
+priv const ROWS: u64 = 320
+priv const ROW: u64 = 192 * 4
+priv const HISTORY_SIZE: u64 = ROW * 256
+priv const PAD: u64 = 480000
+
+@derive(Copy)
+priv struct Band { lo: u64, hi: u64, left: u64, weight: f32 }
+
+priv struct Bank {
+    offset: u64
+    bands: Vec<Band> = []
+    win: Vec<f32>
+    re: Vec<f32>
+    im: Vec<f32>
+}
+
+priv fn bank(n: u64, start: u64, end: u64) -> Bank {
+    let b = Bank { offset: start, win: Vec.filled(n, 0.0), re: Vec.filled(n * 2, 0.0), im: Vec.filled(n * 2, 0.0) }
+    for i in 0..n {
+        let phase = 6.283185307179586 * i.to_f64() / (n - 1).to_f64()
+        b.win[i] = (2.0 * (1.0 - phase.cos()) / (n - 1).to_f64()).to_f32()
+    }
+    let scale = 30.0 * (2 * n).to_f64() / 48000.0
+    for i in start..end {
+        let lo = scale * 600.0f64.pow(i.to_f64() / 192.0)
+        let hi = scale * 600.0f64.pow((i + 1).to_f64() / 192.0)
+        let mid = (lo * hi).sqrt()
+        b.bands.push(Band { lo: lo.ceil().to_u64(), hi: hi.ceil().to_u64(), left: mid.to_u64(), weight: (mid - mid.floor()).to_f32() })
+    }
+    move b
+}
+
+priv fn transform(mut b: Bank, pcm: [f32], at: u64, mut dst: Vec<f32>) {
+    let n = b.win.len()
+    for i in 0..n {
+        let j = 2 * ((at + i + 1 - n) % PCM)
+        b.re[i] = pcm[j] * b.win[i]
+        b.im[i] = pcm[j + 1] * b.win[i]
+        b.re[n + i] = 0.0
+        b.im[n + i] = 0.0
+    }
+    audio.fft_radix2_inplace(mut b.re, mut b.im, n * 2)
+    for i in 1..=b.bands[b.bands.len() - 1].hi {
+        let j = 2 * n - i
+        let l = b.re[i] + b.re[j]
+        let r = b.im[i] + b.im[j]
+        let a = b.im[i] - b.im[j]
+        let c = b.re[j] - b.re[i]
+        b.re[i] = 0.5 * (l * l + a * a).sqrt()
+        b.im[i] = 0.5 * (r * r + c * c).sqrt()
+    }
+    for i in 0..b.bands.len() {
+        let band = b.bands[i]
+        let left = std.f32.lerp(b.re[band.left], b.re[band.left + 1], band.weight)
+        let right = std.f32.lerp(b.im[band.left], b.im[band.left + 1], band.weight)
+        for j in band.lo..band.hi {
+            left = std.f32.max(left, b.re[j])
+            right = std.f32.max(right, b.im[j])
+        }
+        let k = (b.offset + i) * 4
+        dst[k] = left
+        dst[k + 1] = right
+    }
+}
+
+priv struct Hop {
+    raw: Vec<f32> = Vec.filled(96, 0.0)
+    level: Vec<f32> = Vec.filled(96, 0.0)
+    block: u64 = 0
+    build: f32 = 0.0
+}
+
+pub struct Analysis {
+    priv banks: Vec<Bank>
+    priv pcm: Vec<f32>
+    priv hops: Vec<Hop> = Vec.filled(TICKS, Hop {})
+    priv fine: Vec<f32> = Vec.filled(ROW, 0.0)
+    priv rows: Vec<f32>
+    priv power: Vec<f32> = Vec.filled(600, 0.0)
+    priv activity: Vec<u64> = Vec.filled(TICKS, 0)
+    priv origin: u64 = 0
+    priv last: u64 = 0
+    priv delivered: u64 = 0
+    priv written: u64 = PAD
+    priv latest: u64 = 0
+}
+
+pub fn Analysis.new() -> Analysis {
+    Analysis { banks: [bank(4096, 0, 78), bank(1024, 78, 192)], pcm: Vec.filled(2 * PCM, 0.0), rows: Vec.filled(ROWS * ROW, 0.0) }
+}
+
+priv fn samples(ns: u64) -> u64 {
+    ns / 1000000000 * RATE + ns % 1000000000 * RATE / 1000000000
+}
+
+priv fn stamp(a: Analysis, at: u64) -> u64 {
+    if at < a.origin { PAD.saturating_sub(samples(a.origin - at)) } else { PAD + samples(at - a.origin) }
+}
+
+priv fn hop(mut a: Analysis, at: u64, block: u64, missing: bool) {
+    let tick = at / STRIDE
+    let i = tick % TICKS
+    let energy: f32 = 0.0
+    for j in 0..STRIDE {
+        let index = 2 * ((at - j) % PCM)
+        let l = a.pcm[index]
+        let r = a.pcm[index + 1]
+        energy += l * l + r * r
+    }
+    a.power[tick % 600] = energy / 480.0
+    let slow: f32 = 0.0
+    let fast: f32 = 0.0
+    for j in 0..600 {
+        slow += a.power[(tick - j) % 600]
+        if j == 79 { fast = (slow / 80.0).sqrt() }
+    }
+    slow = (slow / 600.0).sqrt()
+    a.hops[i].build = (fast - slow) / (fast + slow + 0.01)
+    a.hops[i].block = block
+    if missing {
+        for x in mut a.fine { x = 0.0 }
+    } else if a.latest + 4096 < at {
+        for i in 0..192 {
+            a.fine[i * 4] = 0.0
+            a.fine[i * 4 + 1] = 0.0
+            a.fine[i * 4 + 2] *= 0.9692332345
+            a.fine[i * 4 + 3] *= 0.9692332345
+        }
+    } else {
+        for b in mut a.banks { transform(mut b, a.pcm, at, mut a.fine) }
+        for j in 0..192 {
+            for side in 0..2 {
+                let k = 4 * j + side
+                let db = 20.0 * std.f32.max(a.fine[k], 1.0e-6).log10()
+                let goal = std.f32.clamp(1.0 + db / 72.0, 0.0, 1.0)
+                let old = a.fine[k + 2]
+                let decay: f32 = if goal > old { 0.7574651284 } else { 0.9692332345 }
+                a.fine[k + 2] = goal + decay * (old - goal)
+            }
+        }
+    }
+    for j in 0..96 {
+        let k = (j / 2) * 16 + j % 2
+        let peak = std.f32.max(std.f32.max(a.fine[k], a.fine[k + 4]), std.f32.max(a.fine[k + 8], a.fine[k + 12]))
+        a.hops[i].raw[j] = peak
+        a.hops[i].level[j] = if peak <= 0.001 { 0.0 } else { std.f32.clamp((20.0 * peak.log10() + 60.0) / 46.0, 0.0, 1.0) }
+    }
+    if tick % 4 == 0 { a.rows.items.copy_from_slice((ROWS - 1 - tick / 4 % ROWS) * ROW, a.fine, 0, ROW) }
+}
+
+priv fn silence(mut a: Analysis, until: u64) {
+    if until > a.written + ROWS * 960 {
+        let origin = a.origin
+        let last = a.last
+        let delivered = a.delivered
+        a = Analysis.new()
+        a.origin = origin
+        a.last = last
+        a.delivered = delivered
+        a.written = until
+        return
+    }
+    while a.written < until {
+        let at = a.written
+        a.pcm[(at % PCM) * 2] = 0.0
+        a.pcm[(at % PCM) * 2 + 1] = 0.0
+        if at % STRIDE == 0 { hop(mut a, at, STRIDE, true) }
+        a.written += 1
+    }
+}
+
+pub fn Analysis.push(mut a: Analysis, pcm: [f32], end: u64) {
+    let n = pcm.len() / 2
+    if n == 0 { return }
+    let start = end.saturating_sub(n * 1000000000 / RATE)
+    if a.origin == 0 { a.origin = start }
+    let at = stamp(a, start)
+    if at > a.written + 2448 { silence(mut a, at) }
+    for i in 0..n {
+        let t = a.written
+        let l = clean(pcm[2 * i])
+        let r = clean(pcm[2 * i + 1])
+        a.pcm[2 * (t % PCM)] = l
+        a.pcm[2 * (t % PCM) + 1] = r
+        if std.f32.max(l.abs(), r.abs()) > 7.0e-5 {
+            a.latest = t
+            a.activity[(t / STRIDE) % TICKS] = t
+        }
+        if t % STRIDE == 0 { hop(mut a, t, std.num.min(n, 2048), false) }
+        a.written += 1
+    }
+    a.delivered = a.written - 1
+    a.last = end
+}
+
+pub fn Analysis.age(mut a: Analysis, now: u64) {
+    if a.last != 0 && now > a.last + 51000000 { silence(mut a, stamp(a, now) + 1) }
+}
+
+pub fn Analysis.activity(a: Analysis, cutoff: u64) -> (u64, u64) {
+    if a.latest == 0 { return (0, std.u64.MAX) }
+    let s = stamp(a, cutoff)
+    let last = a.latest
+    let next = std.u64.MAX
+    if s < last {
+        last = 0
+        for at in a.activity {
+            if at <= s { last = std.num.max(last, at) } else { next = std.num.min(next, at) }
+        }
+    }
+    let clock = if last < PAD { 0 } else { a.origin + (last - PAD) * 1000000000 / RATE }
+    let due = if next == std.u64.MAX { next } else { a.origin + ((next - PAD) * 1000000000 + RATE - 1) / RATE }
+    (clock, due)
+}
+
+priv struct Cursor {
+    bars: Vec<Bar> = Vec.filled(96, Bar {})
+    through: u64 = 0
+    last: u64 = 0
+}
+
+pub struct Sound {
+    pub glide: Vec<f32> = Vec.filled(96, 0.0)
+    pub bands: Vec<f32> = Vec.filled(96, 0.0)
+    pub wave: Vec<f32> = Vec.filled(8192, 0.0)
+    pub history: Vec<f32> = Vec.filled(HISTORY_SIZE, 0.0)
+    pub detail: Vec<f32> = Vec.filled(192, -150.0)
+    pub hit: f32 = 0.0
+    pub row: u64 = 0
+    pub now_row: f32 = 0.0
+    pub ahead: f32 = 0.0
+    pub build: f32 = 0.0
+    priv step: Cursor = Cursor {}
+    priv draw: Cursor = Cursor {}
+}
+
+pub fn Sound.new() -> Sound { Sound {} }
+
+priv fn follow(mut c: Cursor, a: Analysis, s: u64, dt: f32, mut out: Vec<f32>) {
+    let first = std.num.max(c.through + 1, s.saturating_sub(8192) / STRIDE)
+    let end = std.num.min(a.written - 1, s) / STRIDE
+    let fresh = false
+    for t in first..(end + 1) {
+        let h = a.hops[t % TICKS]
+        if s - t * STRIDE > h.block + 384 + (dt * 48000.0).round().to_u64() { continue }
+        for j in 0..96 {
+            let v = h.level[j]
+            c.bars[j].sample = v
+            c.bars[j].target = if fresh { std.f32.max(v, c.bars[j].target) } else { v }
+        }
+        fresh = true
+        c.last = t * STRIDE + h.block + 384
+    }
+    c.through = end
+    let up = Spring { step: dt / 0.016, decay: audio.fast_exp(-dt / 0.016) }
+    let down = Spring { step: dt / 0.046, decay: audio.fast_exp(-dt / 0.046) }
+    for j in 0..96 {
+        let v = if fresh { c.bars[j].target } else if s <= c.last { c.bars[j].sample } else { 0.0 }
+        advance(mut c.bars[j], v, up, down)
+        out[j] = std.f32.clamp(c.bars[j].height, 0.0, 1.0)
+    }
+}
+
+priv fn centered(a: Analysis, tick: u64, s: u64, mut out: Vec<f32>) {
+    for x in mut out { x = 0.0 }
+    for side in 0..2 {
+        let delay: f32 = if side == 0 { 2047.5 } else { 511.5 }
+        let center = (tick * STRIDE).saturating_sub(s).to_f32()
+        let c = std.f32.max(0.0, (center - delay) / 240.0)
+        let from: u64 = if side == 0 { 0 } else { 38 }
+        let to: u64 = if side == 0 { 38 } else { 96 }
+        let sum: f32 = 0.0
+        for j in 0..std.num.min(TICKS, (2.0 * c + 1.0).ceil().to_u64()) {
+            let x = j.to_f32()
+            let q = (x - c) / 9.0
+            let weight = (-0.5 * q * q).exp() * std.f32.clamp(2.0 * c + 1.0 - x, 0.0, 1.0)
+            let row = a.hops[(tick - j) % TICKS]
+            for k in from..to { out[k] += weight * row.level[k] }
+            sum += weight
+        }
+        for k in from..to { out[k] /= sum }
+    }
+}
+
+pub fn Sound.read(mut sound: Sound, a: Analysis, now: u64, lead: u64, dt: f32, step: bool, inputs: u32) {
+    if a.origin == 0 { return }
+    let s = stamp(a, now.saturating_sub(lead))
+    let t = stamp(a, now)
+    let d = std.num.min(t, a.delivered)
+    let at = if t - d > 2448 { std.num.min(t, a.written - 1) } else { d }
+    let tick = at / STRIDE
+    let row = tick / 4
+    sound.ahead = d.saturating_sub(s).to_f32() / 48000.0
+    sound.now_row = std.f32.clamp((row * 960).saturating_sub(s).to_f32() / 960.0, 0.0, 255.0)
+    sound.build = a.hops[tick % TICKS].build
+    if inputs & 1 != 0 {
+        if lead >= 140000000 { centered(a, tick, s, mut sound.glide) }
+        else if step { follow(mut sound.step, a, s, dt, mut sound.glide) }
+        else if dt > 0.0 { follow(mut sound.draw, a, s, dt, mut sound.glide) }
+    }
+    if inputs & 2 != 0 { sound.bands.items.copy_from_slice(0, a.hops[tick % TICKS].raw, 0, 96) }
+    if inputs & 4 != 0 && row != sound.row {
+        let start = ROWS - 1 - row % ROWS
+        let n = std.num.min(256, ROWS - start)
+        sound.history.items.copy_from_slice(0, a.rows, start * ROW, n * ROW)
+        if n < 256 { sound.history.items.copy_from_slice(n * ROW, a.rows, 0, (256 - n) * ROW) }
+        sound.row = row
+    }
+    if inputs & 8 != 0 {
+        let start = (at + 1 - 4096) % PCM
+        let n = std.num.min(4096, PCM - start)
+        sound.wave.items.copy_from_slice(0, a.pcm, 2 * start, 2 * n)
+        if n < 4096 { sound.wave.items.copy_from_slice(2 * n, a.pcm, 0, 2 * (4096 - n)) }
+    }
+}

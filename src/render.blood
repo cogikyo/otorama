@@ -18,6 +18,7 @@ pub struct Job {
 }
 
 pub struct Candidate {
+    priv plans: Vec<Plan> = []
     priv programs: Vec<Program>
     priv views: Vec<Binding>
 }
@@ -74,7 +75,7 @@ priv fn fragment(source: str) -> str {
     text
 }
 
-priv fn compile(kind: u32, path: str, source: std.ffi.CStr) -> u32 needs { Gl } fails { Error } {
+priv fn compile(kind: u32, path: str, source: std.ffi.CStr, paths: [str]) -> u32 needs { Gl } fails { Error } {
     let shader = Gl.shader(kind)
     if shader == 0 { fail Error { reason: "$path: glCreateShader failed" } }
     errdefer Gl.delete_shader(shader)
@@ -90,6 +91,15 @@ priv fn compile(kind: u32, path: str, source: std.ffi.CStr) -> u32 needs { Gl } 
         let length: i32 = 0
         Gl.shader_log(shader, capacity, mut length, mut data)
         let log = std.text.from_utf8_slice(data[0..length.to_u64()]) ?? "invalid UTF-8 in shader log"
+        if !paths.is_empty() {
+            let reason = "$path: "
+            for line in log.lines() {
+                let colon = line.find(":") ?? 0
+                let i = std.num.parse_u64(line[0..colon]) ?? paths.len()
+                if i < paths.len() { reason.push("${paths[i]}${line[colon..line.len()]}\n") } else { reason.push("$line\n") }
+            }
+            fail Error { reason: reason.trim() }
+        }
         let reason = if log.starts_with("0:") { "$path${log[1..log.len()]}" } else { "$path: $log" }
         fail Error { reason: reason.replace("\n0:", "\n$path:").trim() }
     }
@@ -157,12 +167,12 @@ priv fn link(path: str, source: str) -> Program needs { Gl } fails { Error } {
                 vec2 p = vec2(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0);
                 gl_Position = vec4(p, 0.0, 1.0);
             }
-            """))?
+            """), [])?
         defer Gl.delete_shader(vertex)
         let text = std.ffi.CStr.from_str(fragment(source)) catch {
             std.Malformed { .. } => fail Error { reason: "$path: NUL in shader source" }
         }
-        let pixel = compile(0x8B30, path, text)?
+        let pixel = compile(0x8B30, path, text, [])?
         defer Gl.delete_shader(pixel)
         let id = Gl.program()
         if id == 0 { fail Error { reason: "$path: glCreateProgram failed" } }
@@ -216,14 +226,24 @@ pub fn Renderer.job(r: Renderer) -> Job {
 }
 
 pub fn Job.prepare(move job: Job, views: Vec<otorama.config.View>, path: str) -> Candidate needs { Egl, Gl } fails { Error } {
+    if views.is_empty() { return Candidate { programs: [], views: [] } }
+    let api = Egl.api()
+    if Egl.bind(if views[0].look.is_some() { 0x30A2 } else { 0x30A0 }) == 0 { fail egl_error("eglBindAPI(compiler)") }
+    defer { let _ = Egl.bind(api) }
     let context = Egl.current_context()
     let target = Egl.current_surface(0x3059)
     bind(job.display, 0, job.context)?
     defer bind(job.display, target, context)?
     let next = Candidate { programs: [], views: [] }
     errdefer retire(next.programs, job.previous)
+    errdefer retire_plans(next.plans)
     let compiled = false
     for config in views {
+        if config.look is .Some(look) {
+            next.plans.push(prepare_look(look, config.params)?)
+            compiled = true
+            continue
+        }
         let index = if next.programs.find_index({ p => p.source == config.source }) is .Some(i) {
             i
         } else {
@@ -244,11 +264,13 @@ pub fn Job.prepare(move job: Job, views: Vec<otorama.config.View>, path: str) ->
 
 pub fn Renderer.commit(mut r: Renderer, move next: Candidate) needs { Gl } {
     Gl.use_program(0)
+    retire_plans(r.live.plans)
     retire(r.live.programs, next.programs)
     r.live = move next
 }
 
 pub fn Renderer.discard(r: Renderer, move next: Candidate) needs { Gl } {
+    retire_plans(next.plans)
     retire(next.programs, r.live.programs)
 }
 

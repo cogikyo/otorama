@@ -3,12 +3,15 @@ namespace otorama.config
 pub struct Error { pub message: str }
 
 pub struct Scene {
+    pub stages: bool
+    pub album: [f32; 15] = [0.0; 15]
     pub target: str = ""
     pub delays: Map<str, u64>
     pub views: Vec<View>
 }
 
 pub struct View {
+    pub look: Option<Look> = .None
     pub name: str
     pub output: str = "*"
     pub layer: u32 = 1
@@ -61,7 +64,7 @@ pub fn parse_value(text: str) -> Option<Value> {
     if n.to_f32().is_finite() { .Some(.Float(n.to_f32())) } else { .None }
 }
 
-priv struct Source {
+pub struct Source {
     path: str
     lines: Map<str, u64>
     offset: u64 = 0
@@ -85,9 +88,9 @@ priv fn Source.entry(mut src: Source, bytes: [u8], prefix: str, keys: [toml.KeyS
     }
     if value is .InlineTable { table } {
         for e in table.entries { src.entry(bytes, key, e.keys, e.value) }
-    } else if key == "view" && value is .Array { arr } {
+    } else if value is .Array { arr } {
         for i in 0..arr.items.len() {
-            let item = "view[$i]"
+            let item = "$key[$i]"
             src.mark(bytes, arr.items[i].value_span.start, item)
             if arr.items[i].value is .InlineTable { table } {
                 for e in table.entries { src.entry(bytes, item, e.keys, e.value) }
@@ -117,9 +120,9 @@ priv fn locations(path: str, bytes: [u8]) -> Source fails { toml.Error } {
     src
 }
 
-priv fn Source.at(src: Source, key: str) -> u64 { src.lines.lookup(key) ?? 1 }
+pub fn Source.at(src: Source, key: str) -> u64 { src.lines.lookup(key) ?? 1 }
 
-priv fn Source.error(src: Source, key: str, reason: str) -> Error {
+pub fn Source.error(src: Source, key: str, reason: str) -> Error {
     Error { message: "${src.path}:${src.at(key)}: $key: $reason" }
 }
 
@@ -267,9 +270,10 @@ priv fn document(path: str, bytes: [u8]) -> (toml.Value, Source) fails { Error }
     }
 }
 
-priv fn load_scene(mut w: Watch, path: str) -> Scene needs { std.sys.Fs } fails { Error } {
+priv fn load_scene(mut w: Watch, path: str) -> Scene needs { Files } fails { Error } {
     let (doc, src) = document(path, read_file(mut w, path)?)?
-    if doc.get_int("version") != .Some(1) { fail src.error("version", "expected version = 1") }
+    let stages = doc.get_int("version") == .Some(2)
+    if !stages && doc.get_int("version") != .Some(1) { fail src.error("version", "expected version = 1 or 2") }
     let colors: Map<str, Value> = Map.new()
     if doc.get("colors") is .Some(table) { add_colors(mut colors, src, "colors", table)? }
     if doc.get("palette") is .Some(value) {
@@ -279,7 +283,18 @@ priv fn load_scene(mut w: Watch, path: str) -> Scene needs { std.sys.Fs } fails 
         let (palette, origin) = document(file, bytes)?
         add_colors(mut colors, origin, "", palette)?
     }
-    let scene = Scene { delays: Map.new(), views: [] }
+    let scene = Scene { stages, delays: Map.new(), views: [] }
+    let fallback: [str; 5] = ["#11152d", "#455ab6", "#9a8bee", "#f29372", "#ffe0bb"]
+    let complete = true
+    for i in 0..5 { if !colors.contains("album$i") { complete = false } }
+    for i in 0..5 {
+        let swatch = if complete { colors.lookup("album$i") } else { rgb(fallback[i]) }
+        if swatch is .Some(.Rgb(r, g, b)) {
+            scene.album[i*3] = r
+            scene.album[i*3 + 1] = g
+            scene.album[i*3 + 2] = b
+        }
+    }
     if doc is .Table { entries } {
         for e in entries {
             match e.key {
@@ -299,7 +314,18 @@ priv fn load_scene(mut w: Watch, path: str) -> Scene needs { std.sys.Fs } fails 
                         scene.delays.insert(d.key.clone(), v.to_u64())
                     }
                 }
-                "view" => {
+                "stage" if stages => {
+                    let .Array { items } = e.value else { fail src.error("stage", "expected [[stage]] tables") }
+                    if items.len() > 16 { fail src.error("stage", "at most 16 stages") }
+                    for i in 0..items.len() {
+                        let v = stage(mut w, src, "stage[$i]", items[i], colors)?
+                        if scene.views.any({ other => other.name == v.name || other.output == v.output }) {
+                            fail src.error("stage[$i]", "duplicate name or output selector")
+                        }
+                        scene.views.push(move v)
+                    }
+                }
+                "view" if !stages => {
                     let .Array { items } = e.value else { fail src.error("view", "expected [[view]] tables") }
                     if items.len() > 128 { fail src.error("view", "expected at most 128 views") }
                     let names: Set<str> = Set.new()
@@ -309,10 +335,10 @@ priv fn load_scene(mut w: Watch, path: str) -> Scene needs { std.sys.Fs } fails 
                         scene.views.push(move v)
                     }
                 }
-                _ => fail src.error(e.key, "expected version, target, palette, [colors], [delay_ms] or [[view]]")
+                _ => fail src.error(e.key, "unexpected scene setting for this version")
             }
         }
     }
-    if scene.views.is_empty() { fail src.error("view", "expected at least one [[view]]") }
+    if scene.views.is_empty() { fail src.error("", if stages { "expected [[stage]]" } else { "expected [[view]]" }) }
     scene
 }

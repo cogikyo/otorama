@@ -52,13 +52,19 @@ Turn tip accents off for the baseline comparison.
 ## One Blood host
 
 Target Blood 0.0.21 for the whole host.
-Call installed Linux libraries through narrow `extern` services for PipeWire, Wayland, Wayland EGL, EGL and OpenGL ES 3.
+Call installed Linux libraries through narrow `extern` services for PipeWire, Wayland, Wayland EGL, EGL, OpenGL and PNG decoding.
 Do not add a handwritten native helper.
 Keep listener state alive until callbacks have stopped, and release each EGL surface before its Wayland window and display.
 
-EGL connects the Wayland window to a GLES 3 context.
+Version 1 uses a GLES 3 context for the original views.
 The driver can compile editable **GLSL ES 3.00** directly, so shader authors need no separate compiler or translation step.
 Blood’s `pkg/gpu` supplies host primitives, not a graphics backend.
+
+Version 2 runs [look folders](examples/stage.toml) on desktop OpenGL 4.3 core with robust buffer access and reset notification.
+Each output gets its own full-screen stage, with optional lower-resolution rendering and bilinear upscaling.
+On **Hyprland SDR**, the finish writes emitted color in RGB and the fraction of wallpaper to block in alpha.
+The compositor adds the color to the unblocked wallpaper, so light with zero shade can brighten a dark wall without dimming a white one.
+There is no HDR fallback.
 
 ## Audio time and playback sync
 

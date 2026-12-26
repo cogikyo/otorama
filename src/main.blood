@@ -41,16 +41,16 @@ priv fn cli(args: [str]) needs { Platform, std.sys.Env, std.tasks.Tasks } fails 
 pub fn main() -> u8 {
     provide {
         std.sys.Host, std.tasks.PoolTasks, std.Unsafe, Wl,
-        otorama.capture.PipeWire, otorama.control.Unix, otorama.render.Egl, otorama.render.Gl
+        otorama.capture.PipeWire, otorama.control.Unix, otorama.render.Egl, otorama.render.Gl, otorama.config.Png
     } {
         let error = try {
             cli(std.os.args())?
             return 0
         } catch {
-            DisplayError { reason } => reason
+            DisplayError { reason, .. } => reason
             otorama.config.Error { message } => message
             otorama.control.Error { message } => message
-            otorama.render.Error { reason } => reason
+            otorama.render.Error { reason, .. } => reason
             std.sys.IoError { path, kind } => "$path: ${kind.message()}"
         }
         std.sys.Stdio.eprintln("otorama: $error")

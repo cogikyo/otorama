@@ -36,7 +36,7 @@ priv fn spring(ms: f32, duration: f32, factor: f32) -> Spring {
     Spring { step, decay: audio.fast_exp(-step) }
 }
 
-priv fn Bar.advance(mut b: Bar, target: f32, up: Spring, down: Spring) {
+priv fn advance(mut b: Bar, target: f32, up: Spring, down: Spring) {
     b.envelope = std.f32.max(target, (b.envelope + 0.055) * down.decay - 0.055)
     let s = if b.envelope >= b.height { up } else { down }
     let offset = b.drive - b.envelope
@@ -120,10 +120,10 @@ priv fn Motion.target(m: Motion, i: u64, smooth: f32) -> f32 {
     std.f32.lerp(center, blend, smooth)
 }
 
-priv fn Motion.collect(mut m: Motion, f: Frame, settings: Settings, first: bool) {
-    let gain = settings.gain_db + (if settings.auto_gain { f.correction } else { 0.0 })
+priv fn Motion.collect(mut m: Motion, f: Frame, settings: Option<Settings>, first: bool) {
+    let gain = if settings is .Some(s) { s.gain_db + (if s.auto_gain { f.correction } else { 0.0 }) } else { 0.0 }
     for i in 0..m.bars.len() {
-        let sample = m.level(f, i, gain, settings.tilt_db)
+        let sample = if settings is .Some(s) { m.level(f, i, gain, s.tilt_db) } else { std.f32.clamp(f.db[i], -150.0, 64.0) }
         m.bars[i].sample = sample
         m.bars[i].target = if first { sample } else { std.f32.max(sample, m.bars[i].target) }
     }
@@ -135,7 +135,7 @@ priv fn visible(x: f32) -> f32 {
     (x * STEPS).round() / STEPS
 }
 
-pub fn Motion.step(mut m: Motion, e: Engine, cutoff_ns: u64, period_ns: u64, settings: Settings) -> bool {
+priv fn Motion.gather(mut m: Motion, e: Engine, cutoff_ns: u64, period_ns: u64, settings: Option<Settings>) -> Option<f32> {
     if m.generation != e.generation || m.cursor < oldest(e) || cutoff_ns < (m.cutoff ?? 0) {
         for b in mut m.bars { b = Bar {} }
         m.cursor = oldest(e)
@@ -144,9 +144,9 @@ pub fn Motion.step(mut m: Motion, e: Engine, cutoff_ns: u64, period_ns: u64, set
         m.last = 0
         m.strength = 0.0
     }
-    if !m.moving && !m.capped && m.cursor == e.count {
+    if settings.is_some() && !m.moving && !m.capped && m.cursor == e.count {
         m.cutoff = .Some(cutoff_ns)
-        return false
+        return .None
     }
     let missed = if m.cutoff == .Some(cutoff_ns) { m.hit } else { 0.0 }
     let fresh = false
@@ -168,14 +168,27 @@ pub fn Motion.step(mut m: Motion, e: Engine, cutoff_ns: u64, period_ns: u64, set
         m.cursor += 1
     }
     if !fresh {
-        let held = elapsed(cutoff_ns, m.last) <= m.block_ms + DELIVERY_MS
-        for b in mut m.bars { b.target = if held { b.sample } else { 0.0 } }
+        let held = m.last != 0 && elapsed(cutoff_ns, m.last) <= m.block_ms + DELIVERY_MS
+        let silence: f32 = if settings.is_none() { -150.0 } else { 0.0 }
+        for b in mut m.bars { b.target = if held { b.sample } else { silence } }
     }
+    .Some(std.f32.max(missed, m.pulse(cutoff_ns)))
+}
+
+pub fn Motion.detail(mut m: Motion, e: Engine, cutoff: u64, period: u64, mut sound: Sound) {
+    m.hit = m.gather(e, cutoff, period, .None) ?? 0.0
+    m.cutoff = .Some(cutoff)
+    sound.hit = m.hit
+    for i in 0..m.bars.len() { sound.detail[i] = m.bars[i].target }
+}
+
+pub fn Motion.step(mut m: Motion, e: Engine, cutoff_ns: u64, period_ns: u64, settings: Settings) -> bool {
+    let .Some(hit) = m.gather(e, cutoff_ns, period_ns, .Some(settings)) else { return false }
+    let period = elapsed(period_ns, 0)
     let gap = if m.cutoff is .Some(previous) { elapsed(cutoff_ns, previous) } else { period }
     let ms = if m.moving { gap } else { period }
     let up = spring(ms, settings.attack_ms, 3.89)
     let down = spring(ms, settings.release_ms, 5.0)
-    let hit = std.f32.max(missed, m.pulse(cutoff_ns))
     let changed = m.hit != hit
     m.hit = hit
     m.moving = hit > 0.0
@@ -183,7 +196,7 @@ pub fn Motion.step(mut m: Motion, e: Engine, cutoff_ns: u64, period_ns: u64, set
     m.cutoff = .Some(cutoff_ns)
     for i in 0..m.bars.len() {
         let target = m.target(i, settings.smooth)
-        m.bars[i].advance(target, up, down)
+        advance(mut m.bars[i], target, up, down)
         m.bars[i].cap(target, gap)
         let level = visible(m.bars[i].height)
         let cap = visible(m.bars[i].peak)

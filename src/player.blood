@@ -1,0 +1,146 @@
+namespace otorama
+
+priv struct Player {
+    stage: otorama.render.Stage
+    sound: otorama.spectrum.Sound = otorama.spectrum.Sound.new()
+    start: u64 = 0
+    anchor: u64 = 0
+    tick: u64 = 0
+    count: u64 = 0
+}
+
+priv fn release_player(mut pane: Pane) needs { otorama.render.Gl } {
+    if pane.player.take() is .Some(p) { otorama.render.Stage.close(move p.stage) }
+    if pane.playing { pane.motion = otorama.spectrum.Motion.new() }
+    pane.playing = false
+    pane.last = 0
+}
+
+priv struct Replacement {
+    output: u32
+    retain: bool
+    stage: Option<otorama.render.Stage>
+}
+
+priv fn discard_stages(move stages: Vec<Replacement>) needs { otorama.render.Gl } {
+    for ready in move stages {
+        if move ready.stage is .Some(s) { otorama.render.Stage.close(move s) }
+    }
+}
+
+priv fn replacements(h: Host, scene: otorama.config.Scene, candidate: otorama.render.Candidate)
+    -> Vec<Replacement> needs { otorama.render.Gl } fails { otorama.render.Error } {
+    let out: Vec<Replacement> = []
+    errdefer discard_stages(move out)
+    if !scene.stages { return move out }
+    for screen in h.display.screens {
+        let .Some(index) = scene.views.find_index({ v => selected(scene, v, screen) }) else { continue }
+        let v = scene.views[index]
+        let .Some(look) = v.look else { continue }
+        let .Some(p) = layout(screen.mode, v) else { continue }
+        let inputs = candidate.inputs(index)
+        let retain = false
+        if h.panes.find_index({ pane => pane.output == screen.id && pane.name == v.name && pane.player.is_some() }) is .Some(i) {
+            let old = h.panes[i].index
+            let prev = h.scene.views[old]
+            retain = v.compatible(prev) && h.renderer.same_layout(old, candidate, index)
+            if retain && h.renderer.inputs(old) == inputs && prev.look is .Some(b) && (b.glow > 0.0) == (look.glow > 0.0) { continue }
+        }
+        let stage = otorama.render.create(look, inputs, p.buffer_width, p.buffer_height) catch {
+            e => fail otorama.render.Error { reason: "${look.path}:1: ${e.reason}", lost: e.lost }
+        }
+        out.push(Replacement { output: screen.id, retain, stage: .Some(move stage) })
+    }
+    move out
+}
+
+priv fn install(mut pane: Pane, mut ready: Replacement) needs { otorama.render.Gl } {
+    let .Some(stage) = ready.stage.take() else { return }
+    if ready.retain && pane.player.take() is .Some(player) {
+        stage.inherit(mut player.stage)
+        otorama.render.Stage.close(std.mem.replace(mut player.stage, move stage))
+        pane.player = .Some(move player)
+    } else {
+        release_player(mut pane)
+        pane.player = .Some(Player { stage: move stage })
+    }
+}
+
+priv fn seconds(ns: u64) -> f32 { (ns.to_f64() / 1.0e9).to_f32() }
+
+priv fn play(
+    mut pane: Pane, r: otorama.render.Renderer, surface: otorama.render.Surface, display: Display,
+    look: otorama.config.Look, params: Vec<otorama.config.Param>, album: [f32],
+    analysis: otorama.spectrum.Analysis, engine: otorama.spectrum.Engine,
+    now: u64, lead: u64, windows: otorama.render.Windows,
+) needs { Wl, std.Unsafe, otorama.render.Egl, otorama.render.Gl } fails { DisplayError, otorama.render.Error } {
+    let cutoff = now.saturating_sub(lead)
+    let index = pane.index
+    let inputs = r.inputs(index)
+    if pane.player.is_none() {
+        let place = pane.layer.placement
+        let stage = otorama.render.create(look, inputs, place.buffer_width, place.buffer_height)?
+        pane.player = .Some(Player { stage: move stage })
+    }
+    let (last, next) = analysis.activity(cutoff)
+    let active = last != 0 && (last > pane.last || last + look.settle > cutoff)
+    if active && pane.playing && pane.due > now && !pane.dirty { return }
+    if !active {
+        pane.due = next.saturating_add(lead)
+        let clear = !look.keep && (pane.dirty || pane.playing)
+        pane.playing = false
+        if clear {
+            r.begin(surface)?
+            r.present(surface, true)?
+        }
+        if !pane.dirty || !look.keep { pane.dirty = false; return }
+    }
+    r.begin(surface)?
+    let .Some(player) = pane.player.take() else { return }
+    errdefer otorama.render.Stage.close(move player.stage)
+    let first = player.start == 0
+    if first { player.start = cutoff }
+    if !pane.playing {
+        player.anchor = cutoff
+        player.tick = 0
+    }
+    let elapsed = if pane.playing { cutoff.saturating_sub(pane.last) } else { pane.period }
+    let clock = otorama.render.Clock { time: 0.0, dt: 0.0, step: 0, lead: seconds(lead) }
+    if first && look.passes.any({ p => p.phase == .Init }) {
+        player.sound.read(analysis, now, lead, 0.0, false, inputs)
+        r.run(index, mut player.stage, look, params, .Init, clock, player.sound, windows, album)?
+    }
+    if r.stepped(index) {
+        let due = cutoff.saturating_sub(player.anchor) * look.hz / 1000000000 + 1
+        if due > player.tick + 4 {
+            player.tick = 0
+            player.anchor = cutoff
+            due = 1
+        }
+        while player.tick < due {
+            let stamp = player.anchor + (player.tick * 1000000000 + look.hz - 1) / look.hz
+            clock.step = player.count.to_i32()
+            clock.time = seconds(stamp.saturating_sub(player.start))
+            clock.dt = 1.0 / look.hz.to_f32()
+            player.sound.read(analysis, stamp + lead, lead, clock.dt, true, inputs)
+            r.run(index, mut player.stage, look, params, .Step, clock, player.sound, windows, album)?
+            player.count += 1
+            player.tick += 1
+        }
+    }
+    clock.step = player.count.saturating_sub(1).to_i32()
+    clock.time = seconds(cutoff.saturating_sub(player.start))
+    clock.dt = seconds(elapsed)
+    player.sound.read(analysis, now, lead, clock.dt, false, inputs)
+    if inputs & 16 != 0 { pane.motion.detail(engine, cutoff, pane.period, mut player.sound) }
+    r.run(index, mut player.stage, look, params, .Draw, clock, player.sound, windows, album)?
+    if active {
+        request_frame(mut pane.layer, display)?
+        pane.due = if pane.playing { std.num.max(pane.due, now - pane.period / 2) + pane.period } else { now + pane.period }
+    }
+    r.present(surface, false)?
+    pane.dirty = false
+    pane.playing = active
+    pane.last = cutoff
+    pane.player = .Some(move player)
+}

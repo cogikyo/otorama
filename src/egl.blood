@@ -4,6 +4,7 @@ pub shareable extern service Egl {
     fn platform(platform: u32, display: u64, attrs: u64) -> u64 = "eglGetPlatformDisplay"
     fn init(d: u64, mut major: i32, mut minor: i32) -> u32 = "eglInitialize"
     fn bind(api: u32) -> u32 = "eglBindAPI"
+    fn api() -> u32 = "eglQueryAPI"
     fn choose(d: u64, @ptr attrs: [i32], mut config: u64, limit: i32, mut count: i32) -> u32 = "eglChooseConfig"
     fn attribute(d: u64, config: u64, key: i32, mut value: i32) -> u32 = "eglGetConfigAttrib"
     fn context(d: u64, config: u64, share: u64, @ptr attrs: [i32]) -> u64 = "eglCreateContext"
@@ -44,11 +45,53 @@ pub shareable extern service Gl {
     fn viewport(x: i32, y: i32, width: i32, height: i32) = "glViewport"
     fn clear(mask: u32) = "glClear"
     fn draw(mode: u32, first: i32, count: i32) = "glDrawArrays"
+    fn instances(mode: u32, first: i32, count: i32, n: i32) = "glDrawArraysInstanced"
+    fn indirect(mode: u32, offset: u64) = "glDrawArraysIndirect"
+    fn dispatch(x: u32, y: u32, z: u32) = "glDispatchCompute"
+    fn barrier(bits: u32) = "glMemoryBarrier"
+    fn reset() -> u32 = "glGetGraphicsResetStatus"
+    fn integer(key: u32, mut value: i32) = "glGetIntegerv"
+    fn arrays(n: i32, mut id: u32) = "glGenVertexArrays"
+    fn array(id: u32) = "glBindVertexArray"
+    fn enable(key: u32) = "glEnable"
+    fn disable(key: u32) = "glDisable"
+    fn blend(src: u32, dst: u32) = "glBlendFunc"
+    fn equation(mode: u32) = "glBlendEquation"
+    fn int_uniform(location: i32, value: i32) = "glUniform1i"
+    fn triples(location: i32, count: i32, @ptr values: [f32]) = "glUniform3fv"
+    fn quads(location: i32, count: i32, @ptr values: [f32]) = "glUniform4fv"
+    fn workgroup(id: u32, key: u32, @ptr mut result: [i32]) = "glGetProgramiv"
+    fn query(id: u32, kind: u32, key: u32, mut n: i32) = "glGetProgramInterfaceiv"
+    fn resource_name(id: u32, kind: u32, index: u32, size: i32, mut n: i32, @ptr mut name: [u8]) = "glGetProgramResourceName"
+    fn resource(id: u32, kind: u32, index: u32, count: i32, @ptr props: [u32], size: i32, length: u64, @ptr mut values: [i32]) = "glGetProgramResourceiv"
+    fn block(id: u32, index: u32, binding: u32) = "glShaderStorageBlockBinding"
+    fn buffers(n: i32, mut id: u32) = "glGenBuffers"
+    fn buffer(target: u32, id: u32) = "glBindBuffer"
+    fn base(target: u32, index: u32, id: u32) = "glBindBufferBase"
+    fn data(target: u32, size: u64, @ptr bytes: [u8], usage: u32) = "glBufferData"
+    fn free_buffers(n: i32, @ptr ids: [u32]) = "glDeleteBuffers"
+    fn textures(n: i32, mut id: u32) = "glGenTextures"
+    fn texture(target: u32, id: u32) = "glBindTexture"
+    fn active(unit: u32) = "glActiveTexture"
+    fn storage(target: u32, levels: i32, format: u32, width: i32, height: i32) = "glTexStorage2D"
+    fn parameter(target: u32, key: u32, value: i32) = "glTexParameteri"
+    fn upload(target: u32, level: i32, x: i32, y: i32, w: i32, h: i32, format: u32, ty: u32, @ptr data: [f32]) = "glTexSubImage2D"
+    fn pixels(target: u32, level: i32, x: i32, y: i32, w: i32, h: i32, format: u32, ty: u32, @ptr data: [u8]) = "glTexSubImage2D"
+    fn mipmap(target: u32) = "glGenerateMipmap"
+    fn image(unit: u32, id: u32, level: i32, layered: u8, layer: i32, access: u32, format: u32) = "glBindImageTexture"
+    fn free_textures(n: i32, @ptr ids: [u32]) = "glDeleteTextures"
+    fn targets(n: i32, mut id: u32) = "glGenFramebuffers"
+    fn target(target: u32, id: u32) = "glBindFramebuffer"
+    fn attach_texture(target: u32, attachment: u32, texture: u32, level: i32) = "glFramebufferTexture"
+    fn outputs(n: i32, @ptr colors: [u32]) = "glDrawBuffers"
+    fn read_buffer(mode: u32) = "glReadBuffer"
+    fn status(target: u32) -> u32 = "glCheckFramebufferStatus"
+    fn free_targets(n: i32, @ptr ids: [u32]) = "glDeleteFramebuffers"
     fn finish() = "glFinish"
     fn error() -> u32 = "glGetError"
 }
 
-pub struct Error { pub reason: str }
+pub struct Error { pub reason: str, pub lost: bool = false }
 
 pub struct Renderer {
     priv display: u64
@@ -61,40 +104,55 @@ pub struct Renderer {
 pub struct Surface { priv handle: u64 }
 
 priv fn egl_error(op: str) -> Error needs { Egl } {
-    Error { reason: "$op failed: EGL error ${Egl.error()}" }
+    let code = Egl.error()
+    Error { reason: "$op failed: EGL error $code", lost: code == 0x300E }
 }
 
 priv fn bind(d: u64, target: u64, context: u64) needs { Egl } fails { Error } {
     if Egl.current(d, target, target, context) == 0 { fail egl_error("eglMakeCurrent") }
 }
 
-pub fn open(display: u64) -> Renderer needs { Egl } fails { Error } {
+pub fn open(display: u64, stages: bool) -> Renderer needs { Egl, Gl } fails { Error } {
     let d = Egl.platform(0x31D8, display, 0)
     if d == 0 { fail egl_error("eglGetPlatformDisplay(WAYLAND)") }
     let major: i32 = 0
     let minor: i32 = 0
     if Egl.init(d, mut major, mut minor) == 0 { fail egl_error("eglInitialize") }
     errdefer { let _ = Egl.terminate(d) }
-    if Egl.bind(0x30A0) == 0 { fail egl_error("eglBindAPI(OPENGL_ES)") }
+    if Egl.bind(if stages { 0x30A2 } else { 0x30A0 }) == 0 { fail egl_error("eglBindAPI") }
     let attrs: [i32; 13] = [
-        0x3033, 0x0004, 0x3040, 0x0040,
+        0x3033, 0x0004, 0x3040, if stages { 8 } else { 0x0040 },
         0x3024, 8, 0x3023, 8, 0x3022, 8, 0x3021, 8, 0x3038
     ]
     let config: u64 = 0
     let count: i32 = 0
     if Egl.choose(d, attrs, mut config, 1, mut count) == 0 { fail egl_error("eglChooseConfig") }
-    if count == 0 { fail Error { reason: "no RGBA8 ES3 window config" } }
+    if count == 0 { fail Error { reason: "no RGBA8 window config" } }
     let minimum: i32 = 0
     if Egl.attribute(d, config, 0x303B, mut minimum) == 0 { fail egl_error("EGL_MIN_SWAP_INTERVAL") }
     if minimum > 0 { fail Error { reason: "EGL requires swap interval $minimum, need zero for Wayland pacing" } }
-    let es3: [i32; 3] = [0x3098, 3, 0x3038]
-    let context = Egl.context(d, config, 0, es3)
+    let spec: Vec<i32> = if stages {
+        [0x3098, 4, 0x30FB, 3, 0x30FD, 1, 0x31B2, 1, 0x31BD, 0x31BF, 0x3038]
+    } else { [0x3098, 3, 0x3038] }
+    let context = Egl.context(d, config, 0, spec)
     if context == 0 { fail egl_error("eglCreateContext") }
     errdefer { let _ = Egl.destroy_context(d, context) }
-    let compiler = Egl.context(d, config, context, es3)
+    let compiler = Egl.context(d, config, context, spec)
     if compiler == 0 { fail egl_error("eglCreateContext(compiler)") }
     errdefer { let _ = Egl.destroy_context(d, compiler) }
     bind(d, 0, context)?
+    if stages {
+        let flags: i32 = 0
+        let strategy: i32 = 0
+        Gl.integer(0x821E, mut flags)
+        Gl.integer(0x8256, mut strategy)
+        if flags & 4 == 0 || strategy != 0x8252 { fail Error { reason: "need robust GL access and reset notification" } }
+        let vao: u32 = 0
+        Gl.arrays(1, mut vao)
+        Gl.array(vao)
+        Gl.enable(0x8642)
+        Gl.disable(0x809D)
+    }
     Renderer { display: d, config, context, compiler, live: Candidate { programs: [], views: [] } }
 }
 
@@ -115,11 +173,23 @@ pub fn Renderer.release(r: Renderer, move surface: Surface) needs { Egl } {
     let _ = Egl.destroy_surface(r.display, surface.handle)
 }
 
-pub fn Renderer.close(move r: Renderer) needs { Egl, Gl } {
+priv fn terminate(mut r: Renderer) needs { Egl, Gl } {
+    if r.display == 0 { return }
     Gl.use_program(0)
+    retire_plans(r.live.plans)
     for program in r.live.programs { Gl.delete_program(program.id) }
     let _ = Egl.current(r.display, 0, 0, 0)
     let _ = Egl.destroy_context(r.display, r.compiler)
     let _ = Egl.destroy_context(r.display, r.context)
     let _ = Egl.terminate(r.display)
+    r.display = 0
+}
+
+pub fn Renderer.rebuild(mut r: Renderer, display: u64) needs { Egl, Gl } fails { Error } {
+    terminate(mut r)
+    r = open(display, true)?
+}
+
+pub fn Renderer.close(move r: Renderer) needs { Egl, Gl } {
+    terminate(mut r)
 }

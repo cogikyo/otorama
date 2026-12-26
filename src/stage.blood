@@ -1,0 +1,349 @@
+namespace otorama.render
+
+priv const TEX: u32 = 0x0DE1
+priv const FBO: u32 = 0x8D40
+priv const COLOR: u32 = 0x8CE0
+priv const DEPTH: u32 = 0x81A6
+priv const STORAGE: u32 = 0x90D2
+
+@derive(Copy)
+priv struct Image {
+    id: u32 = 0
+    fbo: u32 = 0
+    w: i32
+    h: i32
+    format: u32 = 0x881A
+}
+
+pub struct Stage {
+    priv output: Image
+    priv main: u64
+    priv images: Vec<Image> = []
+    priv bloom: Vec<Image> = []
+    priv buffers: Vec<u32> = []
+    priv combined: u32 = 0
+    priv memory: u64 = 0
+    priv counts: u32 = 0
+    priv command: u32 = 0
+    priv history: u64 = std.u64.MAX
+}
+
+pub struct Windows {
+    pub count: i32 = 0
+    pub boxes: [f32; 64] = [0.0; 64]
+    pub info: [f32; 48] = [0.0; 48]
+}
+
+@derive(Copy)
+pub struct Clock {
+    pub time: f32
+    pub dt: f32
+    pub step: i32
+    pub lead: f32
+}
+
+priv fn bind_texture(image: Image, unit: u32) needs { Gl } {
+    Gl.active(0x84C0 + unit)
+    Gl.texture(TEX, image.id)
+}
+
+priv fn target(image: Image) needs { Gl } {
+    Gl.target(FBO, image.fbo)
+    Gl.viewport(0, 0, image.w, image.h)
+}
+
+priv fn destroy(image: Image) needs { Gl } {
+    if image.fbo != 0 { Gl.free_targets(1, [image.fbo]) }
+    if image.id != 0 { Gl.free_textures(1, [image.id]) }
+}
+
+pub fn Stage.close(move s: Stage) needs { Gl } {
+    for image in s.images { destroy(image) }
+    for image in s.bloom { destroy(image) }
+    if s.combined != 0 { Gl.free_targets(1, [s.combined]) }
+    if !s.buffers.is_empty() { Gl.free_buffers(s.buffers.len().to_i32(), s.buffers) }
+}
+
+pub fn Stage.inherit(mut s: Stage, mut old: Stage) {
+    for i in 0..s.main { std.mem.swap(mut s.images[i], mut old.images[i]) }
+    std.mem.swap(mut s.buffers, mut old.buffers)
+    std.mem.swap(mut s.counts, mut old.counts)
+    std.mem.swap(mut s.command, mut old.command)
+}
+
+priv fn allocate(mut im: Image, repeat_y: bool, data: [u8], mut memory: u64) needs { Gl } fails { Error } {
+    let mip = !data.is_empty()
+    if im.w <= 0 || im.h <= 0 || im.w > 8192 || im.h > 8192 { fail Error { reason:"image dimensions outside 1..8192" } }
+    let bytes: u64 = match im.format {
+        0x8814 => 16
+        0x881A | 0x8230 => 8
+        _ => 4
+    }
+    memory += im.w.to_u64() * im.h.to_u64() * bytes
+    let levels: i32 = 1
+    if mip {
+        let w = im.w.to_u64()
+        let h = im.h.to_u64()
+        while w > 1 || h > 1 {
+            w = std.num.max(1, w / 2)
+            h = std.num.max(1, h / 2)
+            memory += w * h * bytes
+            levels += 1
+        }
+    }
+    if memory > otorama.config.MAX_STAGE { fail Error { reason:"stage exceeds 512 MiB" } }
+    Gl.textures(1, mut im.id)
+    bind_texture(im, 0)
+    Gl.storage(TEX, levels, im.format, im.w, im.h)
+    check_gl("texture storage")?
+    Gl.parameter(TEX, 0x2801, if mip { 0x2703 } else { 0x2601 })
+    if !mip {
+        Gl.parameter(TEX, 0x2802, 0x812F)
+        if !repeat_y { Gl.parameter(TEX, 0x2803, 0x812F) }
+        Gl.targets(1, mut im.fbo)
+        target(im)
+        if im.format == DEPTH {
+            Gl.parameter(TEX, 0x884C, 0x884E)
+            Gl.attach_texture(FBO, 0x8D00, im.id, 0)
+            Gl.outputs(1, [0])
+            Gl.read_buffer(0)
+            Gl.clear(0x0100)
+        } else {
+            Gl.attach_texture(FBO, COLOR, im.id, 0)
+            Gl.clear(0x4000)
+        }
+        if Gl.status(FBO) != 0x8CD5 { fail Error { reason:"incomplete framebuffer" } }
+    } else {
+        Gl.pixels(TEX, 0, 0, 0, im.w, im.h, 0x1908, 0x1401, data)
+        Gl.mipmap(TEX)
+    }
+    check_gl("texture allocation")?
+}
+
+priv fn buffer(mut s: Stage, bytes: u64, data: [u8]) -> u32 needs { Gl } fails { Error } {
+    s.memory += bytes
+    if s.memory > otorama.config.MAX_STAGE { fail Error { reason:"stage exceeds 512 MiB" } }
+    let id: u32 = 0
+    Gl.buffers(1, mut id)
+    s.buffers.push(id)
+    Gl.buffer(STORAGE, id)
+    if data.is_empty() {
+        Gl.data(STORAGE, bytes, Vec.filled<u8>(bytes, 0), 0x88E8)
+    } else {
+        Gl.data(STORAGE, bytes, data, 0x88E4)
+    }
+    check_gl("buffer allocation")?
+    id
+}
+
+priv fn destination(s: Stage, p: otorama.config.Pass) -> bool needs { Gl } fails { Error } {
+    let im = s.images[p.target[0]]
+    let last = s.images[p.target[p.target.len() - 1]]
+    let depth = last.format == DEPTH
+    if p.target.len() == 1 {
+        target(im)
+    } else {
+        Gl.target(FBO, s.combined)
+        Gl.viewport(0, 0, im.w, im.h)
+        for i in p.target {
+            if s.images[i].w != im.w || s.images[i].h != im.h { fail Error { reason:"${p.label}: mismatched attachments" } }
+        }
+        let two = s.images[p.target[1]]
+        Gl.attach_texture(FBO, COLOR, im.id, 0)
+        Gl.attach_texture(FBO, COLOR + 1, if two.format == DEPTH { 0 } else { two.id }, 0)
+        Gl.attach_texture(FBO, 0x8D00, if depth { last.id } else { 0 }, 0)
+        Gl.outputs(if two.format == DEPTH { 1 } else { 2 }, [COLOR, COLOR + 1])
+        if Gl.status(FBO) != 0x8CD5 { fail Error { reason:"${p.label}: incomplete attachments" } }
+    }
+    depth
+}
+
+priv fn scaled(n: i32, scale: f32, minimum: i32) -> i32 {
+    std.num.clamp((n.to_f32() * scale).to_i32(), std.num.min(n, minimum), n)
+}
+
+priv fn add_image(mut s: Stage, im: Image, repeat_y: bool, data: [u8]) needs { Gl } fails { Error } {
+    s.images.push(im)
+    let index = s.images.len() - 1
+    allocate(mut s.images[index], repeat_y, data, mut s.memory)?
+}
+
+pub fn create(look: otorama.config.Look, inputs: u32, w: i32, h: i32) -> Stage needs { Gl } fails { Error } {
+    if w <= 0 || h <= 0 || w > 8192 || h > 8192 { fail Error { reason:"output dimensions outside 1..8192" } }
+    let s = Stage { output: Image { w, h }, main: look.textures.len() }
+    errdefer Stage.close(move s)
+    let width = scaled(w, look.scale, 1)
+    let height = scaled(h, look.scale, 1)
+    for spec in look.textures {
+        let x = if spec.size[0] == 0 { scaled(width, spec.scale, spec.minimum[0]) } else { spec.size[0] }
+        let y = if spec.size[1] == 0 { scaled(height, spec.scale, spec.minimum[1]) } else { spec.size[1] }
+        add_image(mut s, Image { w: x, h: y, format: spec.format }, spec.repeat_y, spec.data)?
+    }
+    add_image(mut s, Image { w: width, h: height }, false, [])?
+    let widths: [i32; 5] = [48, 48, 192, 4096, 96]
+    for i in 0..5 {
+        let im = Image { w: widths[i], h: if i == 2 { 256 } else { 1 }, format: if i == 2 { 0x8814 } else { 0x8230 } }
+        if inputs & (1 << i.to_u32()) != 0 { add_image(mut s, im, false, [])? } else { s.images.push(im) }
+    }
+    for b in look.buffers { let _ = buffer(mut s, b.bytes, b.data)? }
+    s.counts = buffer(mut s, 128, [])?
+    if look.passes.any({ p => p.indirect >= 0 }) { s.command = buffer(mut s, 16, [])? }
+    Gl.targets(1, mut s.combined)
+    for p in look.passes { if p.groups == 0 { let _ = destination(s, p)? } }
+    if look.glow > 0.0 {
+        for i in 0..11 {
+            let level = if i < 6 { i + 1 } else { 11 - i }
+            s.bloom.push(Image { w: std.num.max(1, width >> level.to_i32()), h: std.num.max(1, height >> level.to_i32()), format: 0x8C3A })
+            allocate(mut s.bloom[i], false, [], mut s.memory)?
+        }
+    }
+    move s
+}
+
+priv fn blend(mode: str) needs { Gl } {
+    if mode == "replace" { Gl.disable(0x0BE2); return }
+    Gl.enable(0x0BE2)
+    Gl.equation(if mode == "max" { 0x8008 } else { 0x8006 })
+    Gl.blend(1, if mode == "over" { 0x0303 } else { 1 })
+}
+
+priv fn issue(mut s: Stage, p: otorama.config.Pass) needs { Gl } fails { Error } {
+    if p.groups > 0 {
+        Gl.dispatch(p.groups, 1, 1)
+        Gl.barrier(0xFFFFFFFF)
+        return
+    }
+    let depth = destination(s, p)?
+    if depth { Gl.enable(0x0B71) } else { Gl.disable(0x0B71) }
+    if p.clear {
+        let mask: u32 = if depth { 0x0100 } else { 0 }
+        if !p.target.contains(s.main) { mask |= 0x4000 }
+        Gl.clear(mask)
+    }
+    blend(p.blend)
+    if p.indirect >= 0 {
+        Gl.buffer(0x8F3F, s.command)
+        Gl.indirect(p.mode, 0)
+        Gl.buffer(0x8F3F, 0)
+    } else { Gl.instances(p.mode, 0, p.vertices, p.instances) }
+    for pair in p.swap { s.images.swap(pair[0], pair[1]) }
+}
+
+priv fn finish(s: Stage, plan: Plan, gain: f32) needs { Gl } {
+    Gl.disable(0x0B71)
+    Gl.disable(0x0BE2)
+    let src = s.images[s.main]
+    for i in 0..s.bloom.len() {
+        target(s.bloom[i])
+        bind_texture(src, 0)
+        if i < 6 {
+            Gl.use_program(plan.down)
+            Gl.int_uniform(0, if i == 0 { 1 } else { 0 })
+        } else {
+            Gl.use_program(plan.up)
+            bind_texture(s.bloom[10 - i], 1)
+        }
+        Gl.draw(4, 0, 3)
+        src = s.bloom[i]
+    }
+    target(s.output)
+    Gl.use_program(plan.grade)
+    Gl.scalar(0, gain)
+    bind_texture(s.images[s.main], 0)
+    bind_texture(src, 1)
+    Gl.draw(4, 0, 3)
+}
+
+priv fn upload(im: Image, values: [f32]) needs { Gl } {
+    bind_texture(im, 0)
+    Gl.upload(TEX, 0, 0, 0, im.w, im.h, if im.format == 0x8230 { 0x8227 } else { 0x1908 }, FLOAT, values)
+}
+
+pub fn Renderer.begin(r: Renderer, surface: Surface) needs { Egl } fails { Error } {
+    bind(r.display, surface.handle, r.context)?
+}
+
+pub fn Renderer.inputs(r: Renderer, index: u64) -> u32 { r.live.plans[index].inputs }
+
+pub fn Candidate.inputs(c: Candidate, index: u64) -> u32 { c.plans[index].inputs }
+
+pub fn Renderer.same_layout(r: Renderer, old: u64, c: Candidate, index: u64) -> bool {
+    r.live.plans[old].layouts == c.plans[index].layouts
+}
+
+pub fn Renderer.stepped(r: Renderer, index: u64) -> bool { r.live.plans[index].steps }
+
+pub fn Renderer.present(r: Renderer, surface: Surface, clear: bool) needs { Egl, Gl } fails { Error } {
+    if clear { Gl.target(FBO, 0); Gl.clear(0x4000) }
+    check_gl("present")?
+    if Egl.swap(r.display, surface.handle) == 0 { fail egl_error("eglSwapBuffers") }
+}
+
+pub fn Renderer.run(
+    r: Renderer, index: u64, mut s: Stage, look: otorama.config.Look, params: Vec<otorama.config.Param>,
+    phase: otorama.config.Phase, clock: Clock, audio: otorama.spectrum.Sound, windows: Windows, album: [f32],
+) needs { Gl } fails { Error } {
+    let plan = r.live.plans[index]
+    let stage = s.images[s.main]
+    if phase == .Draw { target(stage); Gl.clear(0x4000) }
+    for i in 0..look.buffers.len() { Gl.base(STORAGE, i.to_u32(), s.buffers[i]) }
+    Gl.base(STORAGE, 7, s.counts)
+    let dirty: u32 = 31
+    for i in 0..look.passes.len() {
+        let p = look.passes[i]
+        if p.phase != phase { continue }
+        let k = plan.kernels[i]
+        let need = k.inputs & dirty
+        let a = s.main + 1
+        if need & 1 != 0 { upload(s.images[a], audio.glide) }
+        if need & 2 != 0 { upload(s.images[a + 1], audio.bands) }
+        if need & 4 != 0 && s.history != audio.row {
+            upload(s.images[a + 2], audio.history)
+            s.history = audio.row
+        }
+        if need & 8 != 0 { upload(s.images[a + 3], audio.wave) }
+        if need & 16 != 0 { upload(s.images[a + 4], audio.detail) }
+        dirty &= ~need
+        if p.indirect >= 0 {
+            Gl.use_program(plan.indirect)
+            Gl.int_uniform(0, p.indirect)
+            Gl.int_uniform(1, p.vertices)
+            Gl.int_uniform(2, p.instances)
+            Gl.base(STORAGE, 0, s.command)
+            Gl.dispatch(1, 1, 1)
+            Gl.barrier(0x0040)
+            Gl.base(STORAGE, 0, if look.buffers.is_empty() { 0 } else { s.buffers[0] })
+        }
+        Gl.use_program(k.id)
+        for slot in k.slots {
+            let loc = slot.at
+            match slot.name {
+                "" => {
+                    let im = s.images[slot.index]
+                    if slot.image { Gl.image(slot.unit, im.id, 0, 0, 0, 0x88B9, im.format) }
+                    else { bind_texture(im, slot.unit) }
+                }
+                "uTime" => Gl.scalar(loc, clock.time)
+                "uDt" => Gl.scalar(loc, clock.dt)
+                "uStep" => Gl.int_uniform(loc, clock.step)
+                "uKind" => Gl.int_uniform(loc, p.kind)
+                "uSize" => Gl.pair(loc, stage.w.to_f32(), stage.h.to_f32())
+                "uLead" => Gl.scalar(loc, clock.lead)
+                "uAhead" => Gl.scalar(loc, audio.ahead)
+                "uNowRow" => Gl.scalar(loc, audio.now_row)
+                "uBuild" => Gl.scalar(loc, audio.build)
+                "uHit" => Gl.scalar(loc, audio.hit)
+                "uCount" => Gl.int_uniform(loc, windows.count)
+                "uWindows[0]" => Gl.quads(loc, slot.count, windows.boxes)
+                "uWindowInfo[0]" => Gl.triples(loc, slot.count, windows.info)
+                "uAlbum[0]" => Gl.triples(loc, slot.count, album)
+                _ => match params[slot.index].value {
+                    .Float(v) => Gl.scalar(loc, v)
+                    .Rgb(x, y, z) => Gl.rgb(loc, x, y, z)
+                }
+            }
+        }
+        issue(mut s, p)?
+    }
+    if phase == .Draw { finish(s, plan, look.glow) }
+}

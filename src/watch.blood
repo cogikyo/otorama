@@ -58,7 +58,7 @@ pub fn Watch.drain(mut w: Watch, now_ns: u64) needs { std.sys.Fs } {
     }
 }
 
-priv fn Watch.add(mut w: Watch, dir: str, name: str) needs { std.sys.Fs } fails { Error } {
+pub fn Watch.add(mut w: Watch, dir: str, name: str) needs { std.sys.Fs } fails { Error } {
     let mask = if name.is_empty() { SELF } else { SELF | CHILDREN }
     let wd = std.sys.pal_watch_linux_add_watch(w.fd(), dir, mask | ONLY_DIR | MASK_ADD)
     if wd < 0 { fail Error { message: "$dir:1: cannot watch directory; check permissions and inotify limits" } }
@@ -128,7 +128,7 @@ priv fn shader_error(path: str, bytes: [u8], at: u64) -> Error {
     Error { message: "$path:$line: expected UTF-8 shader text without NUL" }
 }
 
-pub fn Watch.load(mut w: Watch, path: str) -> Scene needs { std.sys.Fs } fails { Error } {
+pub fn Watch.load(mut w: Watch, path: str) -> Scene needs { Files } fails { Error } {
     if !w.dirs.is_empty() {
         for wd in w.dirs.items_view() { std.sys.pal_watch_linux_rm_watch(w.fd(), wd) }
         w.dirs.clear()
@@ -138,6 +138,7 @@ pub fn Watch.load(mut w: Watch, path: str) -> Scene needs { std.sys.Fs } fails {
     }
     w.due = .None
     let scene = load_scene(mut w, path)?
+    if scene.stages { return move scene }
     let shaders: Map<str, str> = Map.new()
     let total: u64 = 0
     for v in mut scene.views {

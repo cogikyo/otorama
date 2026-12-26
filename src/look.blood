@@ -1,0 +1,327 @@
+namespace otorama.config
+
+@derive(Eq)
+pub struct Texture {
+    pub name: str
+    pub format: u32 = 0x881A
+    pub size: [i32; 2] = [0, 0]
+    pub minimum: [i32; 2] = [1, 1]
+    pub scale: f32 = 1.0
+    pub repeat_y: bool = false
+    pub data: Vec<u8> = []
+}
+
+@derive(Eq)
+pub struct Buffer {
+    pub name: str
+    pub bytes: u64
+    pub data: Vec<u8> = []
+}
+
+@derive(Copy, Eq)
+pub enum Phase { Init, Step, Draw }
+
+pub struct Pass {
+    pub phase: Phase
+    pub label: str
+    pub first: Shader = Shader {}
+    pub frag: Shader = Shader {}
+    pub groups: u32 = 0
+    pub kind: i32 = 0
+    pub mode: u32 = 4
+    pub vertices: i32 = 3
+    pub instances: i32 = 1
+    pub indirect: i32 = -1
+    pub target: Vec<u64> = []
+    pub blend: str = "replace"
+    pub clear: bool = false
+    pub swap: Vec<[u64; 2]> = []
+}
+
+pub struct Look {
+    pub path: str
+    pub hz: u64 = 60
+    pub settle: u64 = 0
+    pub keep: bool = false
+    pub scale: f32 = 1.0
+    pub glow: f32 = 0.4
+    pub textures: Vec<Texture> = []
+    pub buffers: Vec<Buffer> = []
+    pub passes: Vec<Pass> = []
+}
+
+pub fn View.compatible(v: View, other: View) -> bool {
+    let .Some(a) = v.look else { return false }
+    let .Some(b) = other.look else { return false }
+    if a.path != b.path || a.scale != b.scale || a.hz != b.hz || (a.glow < 0.0) != (b.glow < 0.0) ||
+        a.textures != b.textures || a.buffers != b.buffers || a.passes.len() != b.passes.len() ||
+        v.params.len() != other.params.len() { return false }
+    for i in 0..v.params.len() {
+        let p = v.params[i]
+        let q = other.params[i]
+        if p.name != q.name || (p.value is .Float(_)) != (q.value is .Float(_)) { return false }
+    }
+    for i in 0..a.passes.len() {
+        let p = a.passes[i]
+        let q = b.passes[i]
+        if p.phase != q.phase || p.groups != q.groups || p.kind != q.kind || p.mode != q.mode ||
+            p.vertices != q.vertices || p.instances != q.instances || p.indirect != q.indirect ||
+            p.target != q.target || p.blend != q.blend || p.clear != q.clear || p.swap != q.swap { return false }
+        if (p.phase != .Draw || p.groups > 0) && (p.first != q.first || p.frag != q.frag) { return false }
+    }
+    true
+}
+
+priv fn checked(src: Source, key: str, value: toml.Value, min: i64, max: i64) -> i32 fails { Error } {
+    if value is .Int { v } && v >= min && v <= max { return v.to_i32() }
+    fail src.error(key, "expected integer in $min..$max")
+}
+
+priv fn factor(src: Source, key: str, value: toml.Value) -> f32 fails { Error } {
+    if number(value) is .Some(v) && v > 0.0 && v <= 1.0 { return v }
+    fail src.error(key, "expected scale above zero through one")
+}
+
+priv fn pair(src: Source, key: str, value: toml.Value) -> [i32; 2] fails { Error } {
+    if value is .Array { items } && items.len() == 2 {
+        return [checked(src, key, items[0], 1, 8192)?, checked(src, key, items[1], 1, 8192)?]
+    }
+    fail src.error(key, "expected [width,height]")
+}
+
+priv fn texture(mut f: Folder, mut w: Watch, src: Source, name: str, value: toml.Value) -> Texture needs { Files } fails { Error } {
+    let t = Texture { name: name.clone() }
+    let key = "textures.$name"
+    if text(value) is .Some(path) && path.ends_with(".png") {
+        let data = f.read(mut w, path, 67108864)?
+        decode_png(mut t, data, "${f.root}/$path", mut f.decoded)?
+        return move t
+    }
+    let .Table { entries } = value else { fail src.error(key, "expected texture table or .png") }
+    for e in entries {
+        let k = "$key.${e.key}"
+        match e.key {
+            "size" => t.size = pair(src, k, e.value)?
+            "scale" => t.scale = factor(src, k, e.value)?
+            "min_size" => t.minimum = pair(src, k, e.value)?
+            "repeat_y" => t.repeat_y = value.get_bool(e.key) ?? fail src.error(k, "expected boolean")
+            "format" => t.format = match text(e.value) ?? "" {
+                "rgba16f" => 0x881A
+                "rgba8" => 0x8058
+                "rg32f" => 0x8230
+                "rgba32f" => 0x8814
+                "depth" => 0x81A6
+                _ => fail src.error(k, "unknown texture format")
+            }
+            _ => fail src.error(k, "unknown texture setting")
+        }
+    }
+    if t.size[0] > 0 && (value.get("scale").is_some() || value.get("min_size").is_some()) {
+        fail src.error(key, "choose fixed size or scale")
+    }
+    move t
+}
+
+priv fn attachment(look: Look, src: Source, key: str, value: toml.Value) -> u64 fails { Error } {
+    let name = text(value) ?? ""
+    let index = look.textures.find_index({ t => t.name == name && t.data.is_empty() })
+    index ?? fail src.error(key, "unknown writable texture '$name'")
+}
+
+priv fn targets(look: Look, src: Source, key: str, value: toml.Value, mut pass: Pass) fails { Error } {
+    let .Array { items } = value else { fail src.error(key, "expected attachment array") }
+    if items.is_empty() || items.len() > 3 { fail src.error(key, "expected 1..3 attachments") }
+    let stage = look.textures.len()
+    for i in 0..items.len() {
+        let n = if text(items[i]) == .Some("stage") { stage } else { attachment(look, src, key, items[i])? }
+        if pass.target.contains(n) { fail src.error(key, "duplicate attachment") }
+        if n != stage && look.textures[n].format == 0x81A6 {
+            if i + 1 != items.len() { fail src.error(key, "depth must come last") }
+        } else if i >= 2 || (n == stage && i != 0) || pass.target.contains(stage) {
+            fail src.error(key, "expected stage alone or at most two colors")
+        }
+        pass.target.push(n)
+    }
+}
+
+priv fn swaps(look: Look, src: Source, key: str, value: toml.Value, mut pass: Pass) fails { Error } {
+    let .Array { items } = value else { fail src.error(key, "expected pair array") }
+    let used: Set<u64> = Set.new()
+    for item in items {
+        let .Array { items: names } = item else { fail src.error(key, "expected a pair") }
+        if names.len() != 2 { fail src.error(key, "expected two names") }
+        let a = attachment(look, src, key, names[0])?
+        let b = attachment(look, src, key, names[1])?
+        let first = look.textures[a].clone()
+        first.name = look.textures[b].name.clone()
+        if !used.insert(a) || !used.insert(b) || first != look.textures[b] { fail src.error(key, "expected disjoint matching textures") }
+        pass.swap.push([a, b])
+    }
+}
+
+priv fn parse_pass(mut f: Folder, mut w: Watch, look: Look, src: Source, key: str, phase: Phase, value: toml.Value) -> Pass needs { Files } fails { Error } {
+    let .Table { entries } = value else { fail src.error(key, "expected a pass table") }
+    let p = Pass { phase, label: "${src.path}:${src.at(key)}: $key" }
+    let compute = value.get("comp").is_some()
+    let custom = value.get("vert").is_some()
+    if compute == value.get("frag").is_some() { fail src.error(key, "expected comp or frag") }
+    if compute { p.groups = 1 }
+    if custom && value.get("vertices").is_none() { fail src.error(key, "vert requires vertices") }
+    for e in entries {
+        let k = "$key.${e.key}"
+        match e.key {
+            "comp" | "vert" | "frag" => {
+                let name = text(e.value) ?? fail src.error(k, "expected shader path")
+                if compute && e.key == "vert" { fail src.error(k, "compute cannot draw") }
+                let shader = f.shader(mut w, name, compute, phase) catch { Error { message } => fail Error { message: "${p.label} ${e.key}: $message" } }
+                if e.key == "frag" { p.frag = move shader } else { p.first = move shader }
+            }
+            "kind" => p.kind = checked(src, k, e.value, 0, 2147483647)?
+            "groups" if compute => p.groups = checked(src, k, e.value, 1, 8192)?.to_u32()
+            "instances" if custom => p.instances = checked(src, k, e.value, 1, 8388608)?
+            "vertices" if custom => p.vertices = checked(src, k, e.value, 1, 8388608)?
+            "indirect" if custom => p.indirect = checked(src, k, e.value, 0, 31)?
+            "mode" if custom => p.mode = match text(e.value) ?? "" {
+                "triangles" => 4
+                "strip" => 5
+                "points" => 0
+                _ => fail src.error(k, "expected triangles, strip or points")
+            }
+            "clear" if !compute => p.clear = value.get_bool(e.key) ?? fail src.error(k,"expected boolean")
+            "blend" if !compute => {
+                let mode = text(e.value) ?? ""
+                if mode != "replace" && mode != "over" && mode != "add" && mode != "max" { fail src.error(k,"unknown blend") }
+                p.blend = mode
+            }
+            "target" if !compute => targets(look, src, k, e.value, mut p)?
+            "swap" if !compute => swaps(look, src, k, e.value, mut p)?
+            _ => fail src.error(k, "unexpected pass setting")
+        }
+    }
+    if !compute && p.target.is_empty() { p.target.push(look.textures.len()) }
+    if phase != .Draw && p.target.contains(look.textures.len()) { fail src.error(key, "only draw may paint stage") }
+    move p
+}
+
+priv fn manifest(mut w: Watch, root: str, mut v: View) -> Look needs { Files } fails { Error } {
+    let f = Folder { root: root.clone(), files: Set.new(), sources: Map.new(), header: "$INPUTS\n" }
+    let data = f.read(mut w,"look.toml", 65536)?
+    let path = "$root/look.toml"
+    let doc = toml.parse_bytes_with(data, .V1_0) catch { toml.Error { line, col, msg, .. } => fail Error { message: "$path:$line:$col: $msg" } }
+    let src = locations(path, data) catch { toml.Error { line, msg, .. } => fail Error { message: "$path:$line: $msg" } }
+    let look = Look { path }
+    let .Table { entries } = doc else { fail src.error("", "expected look table") }
+    let names: Set<str> = Set.new()
+    let reserved = "$INPUTS uDetail uHit stage DrawCounts uInstances lin enc oklab unlab blend"
+    for name in reserved.replace(","," ").replace(";"," ").replace("["," ").replace("\n"," ").split(" ") {
+        let _ = names.insert(name.clone())
+    }
+    let overrides = std.mem.take(mut v.params)
+    for e in entries {
+        match e.key {
+            "hz" => {
+                look.hz = checked(src,"hz", e.value, 60, 120)?.to_u64()
+                if look.hz != 60 && look.hz != 120 { fail src.error("hz","expected 60 or 120") }
+            }
+            "scale" => look.scale = factor(src, e.key, e.value)?
+            "settle_s" => {
+                let n = number(e.value) ?? -1.0
+                if n < 0.0 || n > 10.0 { fail src.error(e.key,"expected seconds in 0..10") }
+                look.settle = (n.to_f64() * 1.0e9).to_u64()
+            }
+            "still" => look.keep = match text(e.value) ?? "" {
+                "keep" => true
+                "clear" => false
+                _ => fail src.error(e.key,"expected keep or clear")
+            }
+            "finish" => match text(e.value) ?? "" {
+                "light" => ()
+                "srgb" if doc.get("glow").is_none() => look.glow = -1.0
+                _ => fail src.error(e.key,"expected light or srgb without glow")
+            }
+            "glow" => {
+                look.glow = number(e.value) ?? -1.0
+                if look.glow < 0.0 || look.glow > 4.0 { fail src.error(e.key,"expected gain in 0..4") }
+            }
+            "params" | "textures" | "buffers" => {
+                let .Table { entries: fields } = e.value else { fail src.error(e.key,"expected name table") }
+                for field in fields {
+                    let name = field.key
+                    let k = "${e.key}.$name"
+                    if !uniform(name) || !names.insert(name.clone()) {
+                        fail src.error(k,"duplicate, reserved or invalid name")
+                    }
+                    if e.key == "textures" {
+                        if look.textures.len() >= 16 { fail src.error(k,"at most 16 textures") }
+                        look.textures.push(texture(mut f, mut w, src, name, field.value)?)
+                    } else if e.key == "buffers" {
+                        if look.buffers.len() >= 7 { fail src.error(k,"at most 7 buffers") }
+                        let b = Buffer { name: name.clone(), bytes: 0 }
+                        if text(field.value) is .Some(file) && file.ends_with(".bin") {
+                            b.data = f.read(mut w, file, 33554432)?
+                            b.bytes = b.data.len()
+                        } else { b.bytes = checked(src, k, field.value, 1, 33554432)?.to_u64() }
+                        if b.bytes == 0 || b.bytes % 4 != 0 { fail src.error(k,"expected nonempty whole words") }
+                        look.buffers.push(move b)
+                    }
+                }
+                if e.key == "params" {
+                    if fields.len() > 64 { fail src.error(e.key,"at most 64 parameters") }
+                    v.params = params(src,"params", e.value, Map.new())?
+                }
+            }
+            "step" | "init" | "draw" => continue
+            _ => fail src.error(e.key, "unknown look setting")
+        }
+    }
+    if doc.get("settle_s").is_none() { fail src.error("settle_s","required") }
+    for p in mut v.params {
+        let ty = if p.value is .Float(_) { "float" } else { "vec3" }
+        f.header.push("uniform $ty ${p.name};\n")
+    }
+    for param in overrides {
+        let .Some(i) = v.params.find_index({ p => p.name == param.name }) else { fail src.error("params","unknown override ${param.name}") }
+        if (param.value is .Float(_)) != (v.params[i].value is .Float(_)) { fail src.error("params.${param.name}", "override type mismatch") }
+        v.params[i].value = param.value
+    }
+    let lists: [str; 3] = ["init","step","draw"]
+    for list in lists {
+        let phase = if list == "init" { Phase.Init } else if list == "step" { Phase.Step } else { Phase.Draw }
+        if doc.get(list) is .Some(value) {
+            let .Array { items } = value else { fail src.error(list,"expected array of pass tables") }
+            if look.passes.len() + items.len() > 32 { fail src.error(list,"at most 32 passes") }
+            for i in 0..items.len() {
+                let p = parse_pass(mut f, mut w, look, src,"$list[$i]", phase, items[i])?
+                look.passes.push(move p)
+            }
+        } else if phase == .Draw {
+            let pixel = f.shader(mut w, "main.frag", false, .Draw)?
+            look.passes.push(Pass { phase, label: "${src.path}:1: draw[0]", frag: move pixel, target: [look.textures.len()] })
+        }
+    }
+    let stage = look.textures.len()
+    if look.passes.len() > 32 || !look.passes.any({ p => p.target.contains(stage) }) { fail src.error("draw","expected stage output within 32 passes") }
+    move look
+}
+
+priv fn stage(mut w: Watch, src: Source, key: str, value: toml.Value, colors: Map<str,Value>) -> View needs { Files } fails { Error } {
+    let .Table { entries } = value else { fail src.error(key,"expected [[stage]]") }
+    let v = View { name:"", width: 0, height: 0, settings: otorama.spectrum.Settings {}, shader:"", source:"", params: [], line: src.at(key) }
+    let id = ""
+    for e in entries {
+        let k = "$key.${e.key}"
+        match e.key {
+            "name" => v.name = text(e.value) ?? ""
+            "output" => v.output = text(e.value) ?? fail src.error(k,"expected output name")
+            "look" => id = text(e.value) ?? ""
+            "params" => v.params = params(src, k, e.value, colors)?
+            _ => fail src.error(k,"unknown stage setting")
+        }
+    }
+    if id.is_empty() || id == "." || id == ".." || id.contains("/") || v.name.is_empty() { fail src.error(key,"expected name and look folder id") }
+    let base = std.path.join(std.path.parent(src.path) ?? ".", "looks")
+    w.add(base, id)?
+    let look = manifest(mut w, std.path.join(base, id), mut v)?
+    v.look = .Some(move look)
+    move v
+}

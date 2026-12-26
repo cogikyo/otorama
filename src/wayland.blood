@@ -1,6 +1,6 @@
 namespace otorama
 
-priv struct DisplayError { reason: str }
+priv struct DisplayError { reason: str, lost: str = "" }
 
 priv extern service Wl {
     fn compare(a: u64, b: std.ffi.CStr) -> i32 = "strcmp"
@@ -170,6 +170,8 @@ priv struct Registry {
 
 @derive(Copy, Eq)
 priv struct Mode {
+    x: i32 = 0
+    y: i32 = 0
     width: i32 = 0
     height: i32 = 0
     logical_width: i32 = 0
@@ -246,7 +248,10 @@ pub fn output_event(state: u64, target: u64, opcode: u32, _message: u64, argumen
         let args = std.ffi.Ptr.from_raw<u64>(arguments)
         let o = ptr.read()
         if target == o.xdg {
-            if opcode == 1 {
+            if opcode == 0 {
+                o.pending.x = std.ffi.Ptr.from_raw<i32>(args.raw()).read()
+                o.pending.y = std.ffi.Ptr.from_raw<i32>(args.add(1).raw()).read()
+            } else if opcode == 1 {
                 o.pending.logical_width = uint(args, 0).to_i32()
                 o.pending.logical_height = uint(args, 1).to_i32()
             } else if opcode == 3 && o.version < 4 {

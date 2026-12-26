@@ -1,0 +1,189 @@
+namespace otorama.config
+
+priv const INPUTS: str = """
+    uniform float uTime, uDt, uLead, uAhead, uNowRow, uBuild;
+    uniform int uStep, uKind, uCount;
+    uniform vec2 uSize;
+    uniform vec4 uWindows[16];
+    uniform vec3 uWindowInfo[16], uAlbum[5];
+    uniform sampler2D uWave, uHistory, uBands, uGlide;
+    """
+
+pub const LIGHT: str = """
+    vec3 lin(vec3 c) {
+        return mix(c/12.92, pow((c+.055)/1.055, vec3(2.4)), step(.04045,c));
+    }
+    vec3 enc(vec3 c) {
+        return mix(12.92*c, 1.055*pow(max(c,0.),vec3(1./2.4))-.055, step(.0031308,c));
+    }
+    vec3 oklab(vec3 c) {
+        vec3 m = pow(max(vec3(dot(c, vec3(.4122,.5363,.0514)),
+                              dot(c, vec3(.2119,.6807,.1074)),
+                              dot(c, vec3(.0883,.2817,.6300))),0.), vec3(1./3.));
+        return vec3(dot(m, vec3(.2105,.7936,-.0041)), dot(m, vec3(1.9780,-2.4286,.4506)), dot(m, vec3(.0259,.7828,-.8087)));
+    }
+    vec3 unlab(vec3 c) {
+        vec3 m = vec3(dot(c,vec3(1.,.3963,.2158)), dot(c,vec3(1.,-.1056,-.0639)), dot(c,vec3(1.,-.0895,-1.2915)));
+        m *= m*m;
+        return vec3(dot(m,vec3(4.0767,-3.3077,.2310)), dot(m,vec3(-1.2684,2.6098,-.3413)), dot(m,vec3(-.0042,-.7034,1.7076)));
+    }
+    vec3 blend(vec3 a, vec3 b, float t) { return max(unlab(mix(oklab(a),oklab(b),t)),0.); }
+    """
+
+pub const MAX_STAGE: u64 = 536_870_912
+
+pub struct Folder {
+    root: str
+    bytes: u64 = 0
+    decoded: u64 = 0
+    files: Set<str>
+    sources: Map<str, str>
+    header: str = ""
+}
+
+priv fn read_below(root: str, name: str, limit: u64, mut w: Watch) -> Vec<u8>
+    needs { std.os.Libc, std.sys.Fs } fails { std.os.Errno, Error } {
+    let dir = std.os.open(root, 0x30000, 0)?
+    defer std.os.close_quiet(move dir)
+    let parts = name.split("/")
+    let path = root.clone()
+    for i in 0..parts.len() {
+        let part = parts[i]
+        if part.is_empty() || part == "." || part == ".." || part.contains("\0") {
+            fail Error { message: "$root/$name:1: expected a path inside the look" }
+        }
+        w.add(path, part)?
+        if i + 1 == parts.len() {
+            let file = std.os.openat(dir, part, 0x20800, 0)?
+            defer std.os.close_quiet(move file)
+            let stat = file.fstat()?
+            let size = std.sys.stat_size(stat)
+            if std.sys.stat_mode(stat) & 0o170000 != 0o100000 || size < 0 || size.to_u64() > limit {
+                fail Error { message: "$root/$name:1: expected regular file within $limit bytes" }
+            }
+            let data = Vec.filled<u8>(size.to_u64(), 0)
+            let offset: u64 = 0
+            while offset < data.len() {
+                let n = file.read(mut data[offset..data.len()])?
+                if n == 0 { fail Error { message: "$root/$name:1: short read" } }
+                offset += n
+            }
+            return move data
+        }
+        let child = std.os.openat(dir, part, 0x30000, 0)?
+        std.os.close_quiet(std.mem.replace(mut dir, move child))
+        path = std.path.join(path, part)
+    }
+    fail Error { message: "$root:1: empty filename" }
+}
+
+pub fn Folder.read(mut f: Folder, mut w: Watch, name: str, limit: u64) -> Vec<u8> needs { Files } fails { Error } {
+    let fresh = f.files.insert(name.clone())
+    if f.files.len() > 64 { fail Error { message: "${f.root}/$name:1: too many files" } }
+    let bound = if fresh { std.num.min(limit, 67108864 - f.bytes) } else { limit }
+    let data = read_below(f.root, name, bound, mut w) catch {
+        std.os.Errno { code } => fail Error { message: "${f.root}/$name:1: cannot open file below look root ($code)" }
+        _ => ?
+    }
+    if fresh { f.bytes += data.len() }
+    move data
+}
+
+@derive(Eq)
+pub struct Shader {
+    pub paths: Vec<str> = []
+    pub code: str = ""
+}
+
+priv fn Folder.expand(mut f: Folder, mut w: Watch, name: str, mut shader: Shader, mut stack: Vec<str>, extra: str, mut header: bool)
+    needs { Files } fails { Error } {
+    let path = "${f.root}/$name"
+    if stack.contains(name) || stack.len() > 8 { fail Error { message: "$path:1: recursive or too deep include" } }
+    let id = shader.paths.len()
+    shader.paths.push(path.clone())
+    if id > 0 { shader.code.push("#line 1 $id\n") }
+    if name == "lab.glsl" || name == "light.glsl" {
+        if header || id == 0 { fail Error { message: "$path:1: include one engine header" } }
+        header = true
+        shader.code.push(f.header)
+        shader.code.push(extra)
+        if name == "light.glsl" { shader.code.push(LIGHT) }
+        shader.code.push("\n")
+        return
+    }
+    if !f.sources.contains(name) {
+        let data = f.read(mut w, name, MAX_FILE)?
+        let code = std.text.from_utf8_slice(data) catch { std.Malformed { at } => fail shader_error(path, data, at) }
+        if code.contains("\0") { fail shader_error(path, data, code.find("\0") ?? 0) }
+        f.sources.insert(name.clone(), move code)
+    }
+    let lines = (f.sources.lookup(name) ?? "").lines()
+    if id == 0 && (lines.is_empty() || lines[0].trim() != "#version 430") { fail Error { message: "$path:1: expected #version 430" } }
+    stack.push(name.clone())
+    for i in 0..lines.len() {
+        let line = lines[i].trim()
+        if line.starts_with("#include \"") && line.ends_with("\"") && line.len() > 11 {
+            let file = line[10..line.len() - 1].clone()
+            f.expand(mut w, file, mut shader, mut stack, extra, mut header)?
+            shader.code.push("#line ${i+2} $id\n")
+        } else {
+            if line.contains("#") && (line.contains("extension") || line.contains("line") || line.ends_with("\\")) {
+                fail Error { message: "$path:${i+1}: forbidden preprocessor directive" }
+            }
+            shader.code.push(lines[i])
+            shader.code.push("\n")
+        }
+        if shader.code.len() > MAX_FILE { fail Error { message: "$path:${i+1}: expanded shader exceeds 1 MiB" } }
+    }
+    let _ = stack.pop() ?? ""
+}
+
+pub fn Folder.shader(mut f: Folder, mut w: Watch, name: str, compute: bool, phase: Phase) -> Shader needs { Files } fails { Error } {
+    let s = Shader {}
+    let extra = ""
+    if compute { extra.push("layout(std430) buffer DrawCounts { uint uInstances[32]; };\n") }
+    if phase == .Draw { extra.push("uniform sampler2D uDetail;\nuniform float uHit;\n") }
+    let stack: Vec<str> = []
+    let included = false
+    f.expand(mut w, name, mut s, mut stack, extra, mut included)?
+    if !included { fail Error { message: "${f.root}/$name:1: include lab.glsl or light.glsl" } }
+    move s
+}
+
+@repr(C)
+priv struct Image {
+    opaque: u64 = 0
+    version: u32 = 1
+    width: u32 = 0
+    height: u32 = 0
+    format: u32 = 0
+    flags: u32 = 0
+    entries: u32 = 0
+    error: u32 = 0
+    message: [u8; 64] = [0; 64]
+}
+
+pub bundle Files = { std.sys.Fs, std.os.Libc, Png }
+
+pub extern service Png {
+    fn header(mut image: Image, @ptr data: [u8], size: u64) -> i32 = "png_image_begin_read_from_memory"
+    fn read(mut image: Image, bg: u64, @ptr mut data: [u8], stride: i32, map: u64) -> i32 = "png_image_finish_read"
+    fn free(mut image: Image) = "png_image_free"
+}
+
+priv fn decode_png(mut t: Texture, data: [u8], path: str, mut decoded: u64) needs { Png } fails { Error } {
+    let im = Image {}
+    defer Png.free(mut im)
+    if data.len() < 33 || data[24] != 8 || (data[25] != 2 && data[25] != 6) || Png.header(mut im, data, data.len()) == 0 ||
+        im.width > 8192 || im.height > 8192 {
+        fail Error { message: "$path:1: expected 8-bit RGB/RGBA PNG up to 8192 per axis" }
+    }
+    let bytes = 4 * im.width.to_u64() * im.height.to_u64()
+    decoded += bytes
+    if decoded > MAX_STAGE { fail Error { message: "$path:1: decoded assets exceed 512 MiB" } }
+    t.size = [im.width.to_i32(), im.height.to_i32()]
+    t.format = 0x8058
+    t.data = Vec.filled(bytes, 0)
+    im.format = 3
+    if Png.read(mut im, 0, mut t.data, -4 * t.size[0], 0) == 0 { fail Error { message: "$path:1: PNG decode failed" } }
+}
