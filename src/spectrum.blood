@@ -1,6 +1,6 @@
 namespace otorama.spectrum
 
-pub const BANDS: u64 = 48
+pub const BANDS: u64 = 96
 priv const RATE: u64 = 48000
 priv const HOP: u64 = 256
 priv const SIZE: u64 = 512
@@ -41,7 +41,7 @@ priv fn Octave.new(depth: u64) -> Octave {
     let bins = (SIZE << depth).to_f32() / RATE.to_f32()
     let spans: Vec<Span> = []
     for band in 0..BANDS {
-        let ideal = std.f32.clamp((1800.0 / center(band)).log2(), 0.0, (OCTAVES - 1).to_f32())
+        let ideal = std.f32.clamp((5400.0 / center(band)).log2(), 0.0, (OCTAVES - 1).to_f32())
         let weight = 1.0 - (depth.to_f32() - ideal).abs()
         if weight > 0.0 {
             spans.push(Span { index: band * 2, lo: edge(band) * bins, hi: edge(band + 1) * bins, weight })

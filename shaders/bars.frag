@@ -1,7 +1,7 @@
 uniform vec3 color;
 uniform float thickness, gap, right, reach;
 uniform float low_taper, high_taper, exponent;
-uniform float gradient, tip;
+uniform float gradient, tip, contrast;
 
 float level(float frequency, int channel) {
     float position = clamp(frequency * float(BANDS) - 0.5, 0.0, float(BANDS - 1));
@@ -12,7 +12,13 @@ float level(float frequency, int channel) {
     float d = bands[min(i + 2, BANDS - 1)][channel];
     float t = fract(position);
     float curve = mix(b, c, smoothstep(0.0, 1.0, t));
-    return clamp(curve + 0.5 * t * (1.0 - t) * mix(c - a, b - d, t), 0.0, 1.0);
+    float height = curve + 0.5 * t * (1.0 - t) * mix(c - a, b - d, t);
+    float sum = 0.0;
+    for (int j = -7; j <= 8; j++) sum += bands[clamp(i + j, 0, BANDS - 1)][channel];
+    float left = bands[max(i - 8, 0)][channel];
+    float right = bands[min(i + 9, BANDS - 1)][channel];
+    float neighborhood = (sum + mix(left, right, t)) / 17.0;
+    return clamp(height + contrast * (0.8 * height - neighborhood), 0.0, 1.0);
 }
 
 vec4 paint(vec2 pixel) {

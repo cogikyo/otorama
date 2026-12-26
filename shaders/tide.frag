@@ -1,12 +1,14 @@
 uniform vec3 color;
 uniform float reach, fill;
 
-const int knots = BANDS / 3;
+const int knots = 16;
+const int width = BANDS / knots;
 
 vec2 knot(int i) {
     if (i < 0 || i >= knots) return vec2(0.0);
-    int k = 3 * i;
-    return max(bands[k], max(bands[k + 1], bands[k + 2]));
+    vec2 level = vec2(0.0);
+    for (int j = 0; j < width; j++) level = max(level, bands[i * width + j]);
+    return level;
 }
 
 vec2 wave(float x) {

@@ -1,7 +1,8 @@
 uniform vec3 color, pearl;
 uniform float lift, radius;
 
-const int notes = BANDS / 4;
+const int notes = 12;
+const int width = BANDS / notes;
 
 vec4 paint(vec2 pixel) {
     float pitch = resolution.x / float(notes);
@@ -13,9 +14,12 @@ vec4 paint(vec2 pixel) {
     float r = min(max(radius, 1.0), 0.16 * pitch);
     if (abs(x) > sway + r + 1.0) return vec4(0.0);
 
-    int k = 4 * i;
-    vec2 live = max(max(bands[k], bands[k + 1]), max(bands[k + 2], bands[k + 3]));
-    vec2 held = max(max(peaks[k], peaks[k + 1]), max(peaks[k + 2], peaks[k + 3]));
+    vec2 live = vec2(0.0);
+    vec2 held = vec2(0.0);
+    for (int j = 0; j < width; j++) {
+        live = max(live, bands[i * width + j]);
+        held = max(held, peaks[i * width + j]);
+    }
     vec2 level = vec2(max(live.x, live.y), max(held.x, held.y));
     if (level.y == 0.0) return vec4(0.0);
 

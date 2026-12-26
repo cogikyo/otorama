@@ -90,7 +90,7 @@ The host supplies `#version`, `main` and these inputs:
 
 - `pixel` is the physical pixel center from the view’s top left, with `y` increasing down.
   `resolution` is the full view size even when clipped.
-- `bands` holds 48 (`BANDS`) stereo levels from 30 Hz to 8 kHz, low to high.
+- `bands` holds 96 (`BANDS`) stereo levels from 30 Hz to 8 kHz, low to high.
   Each `vec2` ranges from 0 to 1, left in `.x` and right in `.y`.
   Replace `bands[i]` with `peaks[i]` to see held peaks.
 - `hit` is a short 0–1 pulse on sudden sounds. It lights the white line above the bars.
@@ -143,7 +143,7 @@ The times below describe the spring’s response in `bands`, before the shader s
 - `attack_ms = 96`: time to reach 90% of a sustained level from rest.
 - `release_ms = 220`: about how long a full band takes to fall to 10% after the signal stops.
 - `smooth = 1`: blend two neighbors on each side of a band, separately for each channel.
-  Try `0.5` for more distinct notes or `0` for no blend.
+  Costello’s strips use `0.75`. Try `0.5` for more distinct notes or `0` for no blend.
 
 Set either time to zero for an immediate rise or fall.
 These settings don’t change `delay_ms`.
@@ -156,6 +156,8 @@ Set `auto_gain = true` to add a shared gain correction that turns down loud peak
 It’s off by default so a loud chorus keeps its contrast with a quiet verse.
 
 In Costello’s `[view.params]`, `reach` sets the fraction of available width or spoke length a full bar uses.
+On the side strips, `contrast = 0.65` opens valleys between nearby notes.
+Set it to 0 to see the unadjusted curve.
 `gradient = 1.9` adds 1.9 times the base color across that distance, starting at 0.58 times the color at the root.
 Keep `gradient` the same when you resize a view.
 

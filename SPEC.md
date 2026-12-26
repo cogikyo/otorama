@@ -39,7 +39,11 @@ Keep the blue `#6380ec` gradient that brightens toward the tips.
 Set `reach` to 1 on the left, 0.85 on the right and 0.8 on the ring.
 Measure depth as a fraction of that reach, using the full unclipped width for bars and the space outside the radius for spokes.
 Multiply the color by `0.58 + gradient * depth` with `gradient = 1.9` in all three views.
-Use Catmull–Rom interpolation between band centers, clamp to 0–1 and raise the result to the power 1.4 before scaling by reach.
+Use Catmull–Rom interpolation between band centers.
+The strips use `smooth = 0.75`, which spreads a note by about 2.4 bar pitches on the left and 2.2 on the right (one standard deviation).
+To separate notes in a dense mix, compare the interpolated height with the mean of the nearest 17 bands.
+Add `contrast * (0.8 * height - mean)` with `contrast = 0.65` on the strips only.
+Clamp to 0–1 and raise the result to the power 1.4 before scaling by reach.
 
 Light the tips briefly on transients, with no permanent glow or idle animation.
 Let users adjust geometry, color, motion and tip light independently per view.
@@ -92,8 +96,10 @@ Run the 512-point radix-2 FFT from `pkg/audio` at five sample rates, halving the
 This gives the longest window the duration of 8,192 input frames.
 Normalize for the squared Hann window and FFT length before converting to dBFS.
 
-Keep 48 logarithmic bands per channel from 30 Hz to 8 kHz.
-This gives the midrange more space while keeping treble in the tapered end of the strip.
+Keep 96 logarithmic bands per channel from 30 Hz to 8 kHz, about one semitone apart.
+Blend adjacent FFT stages around the one that puts the band center near bin 58.
+Use the longest window below 337.5 Hz and the shortest above 5.4 kHz.
+In the bass the window still limits which notes can separate.
 Apply `gain_db` (default 0) and `tilt_db` (default +1.5 dB per octave relative to 1 kHz) to the measured peaks.
 Map −60 to −14 dBFS linearly to 0–1 and clamp outside that range.
 With `auto_gain = true`, add the shared correction toward a −20 dBFS peak, cutting up to 6 dB in 600 ms and boosting up to 6 dB in 11 s during playback.
@@ -103,16 +109,17 @@ Give each surface **its own read position** in the shared history.
 Subtract the part of the sink delay that exceeds one display period from the current time.
 Never read ahead of that cutoff.
 Take the maximum in each band over the new hops so a short hit can move the bars on the first frame.
-After a missed paint, ignore spectrum data more than one audio block and one display period behind the cutoff.
-Between batches, keep the last sample for at most one audio block, then let it go.
+Between batches, keep the last sample for one audio block plus 8 ms for delivery jitter.
+After a missed paint, ignore spectrum data more than one display period older than that limit.
 
 Blend each target with its neighbors on the same channel using weights `[1, 4, 6, 4, 1] / 16`, repeating the end bands at the boundaries.
 `smooth` mixes the original target (0) with this weighted result (1, the default).
-Advance each band’s envelope, height and velocity once per paint by elapsed time.
+Advance each band’s envelope and spring once per paint by elapsed time.
 On waking from rest, use one display period for the first step.
 
 The envelope catches rises immediately and decays exponentially with a small downward bias so it reaches zero.
-A critically damped spring follows the envelope, keeping its velocity through direction changes.
+A critically damped spring follows the envelope.
+Store its two stages as levels so a fast rise cannot carry excess speed into a slower fall.
 `attack_ms` (96) sets the time to reach 90% of a sustained step.
 `release_ms` (220) sets the approximate time for the envelope and spring together to fall from full scale to 10%.
 Zero makes that direction immediate.
