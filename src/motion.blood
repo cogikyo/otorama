@@ -16,36 +16,35 @@ priv struct Bar {
     target: f32 = 0.0
     envelope: f32 = 0.0
     height: f32 = 0.0
-    velocity: f32 = 0.0
+    drive: f32 = 0.0
     peak: f32 = 0.0
     hold: f32 = 0.0
 }
 
 priv const STEPS: f32 = 1024.0
+priv const DELIVERY_MS: f32 = 8.0
 
 @derive(Copy)
 priv struct Spring {
-    rate: f32
+    step: f32
     decay: f32
 }
 
 priv fn spring(ms: f32, duration: f32, factor: f32) -> Spring {
-    if duration <= 0.0 || ms > 10.0 * duration { return Spring { rate: 0.0, decay: 0.0 } }
-    if ms == 0.0 { return Spring { rate: 0.0, decay: 1.0 } }
-    let rate = factor / duration
-    Spring { rate, decay: audio.fast_exp(-ms * rate) }
+    if duration <= 0.0 || ms > 10.0 * duration { return Spring { step: 0.0, decay: 0.0 } }
+    let step = factor * (ms / duration)
+    Spring { step, decay: audio.fast_exp(-step) }
 }
 
-priv fn Bar.advance(mut b: Bar, target: f32, ms: f32, up: Spring, down: Spring) {
+priv fn Bar.advance(mut b: Bar, target: f32, up: Spring, down: Spring) {
     b.envelope = std.f32.max(target, (b.envelope + 0.055) * down.decay - 0.055)
     let s = if b.envelope >= b.height { up } else { down }
-    let offset = b.height - b.envelope
-    let change = (b.velocity + s.rate * offset) * ms
-    b.height = b.envelope + s.decay * (offset + change)
-    b.velocity = s.decay * (b.velocity - s.rate * change)
-    if b.height > 1.0 || b.height < 0.0 || (b.envelope == 0.0 && b.height < 0.5 / STEPS) {
-        b.height = if b.height > 1.0 { 1.0 } else { 0.0 }
-        b.velocity = 0.0
+    let offset = b.drive - b.envelope
+    b.height = b.envelope + s.decay * (b.height - b.envelope + offset * s.step)
+    b.drive = b.envelope + s.decay * offset
+    if b.envelope == 0.0 && b.height < 0.5 / STEPS && b.drive < 0.5 / STEPS {
+        b.height = 0.0
+        b.drive = 0.0
     }
 }
 
@@ -162,14 +161,14 @@ pub fn Motion.step(mut m: Motion, e: Engine, cutoff_ns: u64, period_ns: u64, set
                 missed = std.f32.max(missed, frame.hit)
             }
         }
-        if frame.spectrum && elapsed(cutoff_ns, frame.at) <= frame.block_ms + period {
+        if frame.spectrum && elapsed(cutoff_ns, frame.at) <= frame.block_ms + DELIVERY_MS + period {
             m.collect(frame, settings, !fresh)
             fresh = true
         }
         m.cursor += 1
     }
     if !fresh {
-        let held = elapsed(cutoff_ns, m.last) <= m.block_ms
+        let held = elapsed(cutoff_ns, m.last) <= m.block_ms + DELIVERY_MS
         for b in mut m.bars { b.target = if held { b.sample } else { 0.0 } }
     }
     let gap = if m.cutoff is .Some(previous) { elapsed(cutoff_ns, previous) } else { period }
@@ -184,12 +183,12 @@ pub fn Motion.step(mut m: Motion, e: Engine, cutoff_ns: u64, period_ns: u64, set
     m.cutoff = .Some(cutoff_ns)
     for i in 0..m.bars.len() {
         let target = m.target(i, settings.smooth)
-        m.bars[i].advance(target, ms, up, down)
+        m.bars[i].advance(target, up, down)
         m.bars[i].cap(target, gap)
         let level = visible(m.bars[i].height)
         let cap = visible(m.bars[i].peak)
         changed = changed || level != m.bands[i] || (m.show_peaks && cap != m.peaks[i])
-        m.moving = m.moving || level > 0.0 || m.bars[i].envelope > 0.0
+        m.moving = m.moving || level > 0.0 || m.bars[i].envelope > 0.0 || m.bars[i].drive > 0.0
         m.capped = m.capped || cap > 0.0
         m.bands[i] = level
         m.peaks[i] = cap

@@ -59,7 +59,7 @@ priv fn reconcile(mut h: Host) needs { Wl, otorama.render.Egl, std.Unsafe } fail
     if h.hidden { return }
     for screen in h.display.screens {
         let refresh = screen.mode.refresh.to_u64()
-        let period = if refresh == 0 { 0 } else { 1_000_000_000_000 / refresh }
+        let period = if refresh == 0 { 16_666_667 } else { 1_000_000_000_000 / refresh }
         for index in 0..h.scene.views.len() {
             let v = h.scene.views[index]
             if v.output != "*" && v.output != screen.name { continue }
@@ -123,11 +123,10 @@ priv fn paint(mut h: Host, samples: bool) -> u64 needs { Wl, std.Unsafe, std.sys
         let v = h.scene.views[pane.index]
         let wait = h.delay.saturating_sub(pane.period)
         let cutoff = now.saturating_sub(wait)
-        let period = if pane.period == 0 { 16_666_667 } else { pane.period }
-        let changed = pane.motion.step(h.engine, cutoff, period, v.settings)
+        let changed = pane.motion.step(h.engine, cutoff, pane.period, v.settings)
         if !changed && !pane.dirty {
             pane.due = if pane.motion.active() {
-                now + period
+                now + pane.period
             } else if h.engine.next(cutoff) is .Some(at) {
                 at + wait
             } else {
