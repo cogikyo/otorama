@@ -45,7 +45,7 @@ vec3 lacquer() {
     m = max(m,spot(p,vec2(.794,-.05),vec2(.084,.148)));
     m += (noise(p*16.)-.5)*.66 + (noise(p*50.)-.5)*.37 + (seed-.5)*.18*scales;
     float red = smoothstep(-.05,.045,m);
-    vec3 n = normalize(norm);
+    vec3 n = dot(norm,norm) > 0. ? normalize(norm) : vec3(0.,0.,1.);
     float salt = noise(p*228.);
     float pearl = max(0.,dot(n,normalize(vec3(-.36,.95,.15))));
     float edge = pow(1.-clamp(n.z,0.,1.),2.);
@@ -93,7 +93,7 @@ vec4 veil() {
     rib = mix(rib,.19,smoothstep(.26,.65,footprint));
     float grain = noise(coord.xy*vec2(7.,77.));
     float pleat = .5+.5*cos(9.*v+3.*u+coord.z*2.);
-    float root = ridge ? v : u;
+    float root = max(0., ridge ? v : u);
     float side = tail ? abs(v) : abs(v*2.-1.);
     float fringe = smoothstep(.76,1.,side);
     float r = .012 + .095*pleat + .076*grain + rib*(.08+.94*strength);

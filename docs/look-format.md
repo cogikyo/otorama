@@ -196,6 +196,7 @@ swap = [["wet", "nextWet"], ["dry", "nextDry"]]
 ```
 
 Pairs can't share a name, and both textures in a pair must be writable with identical settings.
+Keep NaN and infinity out of a texture that feeds itself, since a nonfinite pixel survives blending until the texture is cleared.
 
 ### Reading what a pass wrote
 
