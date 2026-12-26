@@ -283,7 +283,7 @@ pub fn Engine.push(mut e: Engine, pcm: [f32], end_ns: u64) {
                 sample = o.decimate()
             }
         }
-        e.fill += stop - offset
+        if e.tail > 0 { e.fill += stop - offset }
         offset = stop
         let full = e.fill == HOP
         let hit = if !e.fired && e.peak > std.f32.max(0.001, 2.0 * e.baseline) {
