@@ -453,7 +453,7 @@ priv fn Monitor.read(mut m: Monitor, mut pcm: Vec<f32>) -> Batch needs { PipeWir
     let bank = PipeWire.load(m.active, ACQUIRE)
     if bank == WRITING { return Batch {} }
     let expected: [u64; 1] = [bank]
-    if !PipeWire.swap(m.active, mut expected, 1 - bank, false, ACQ_REL, ACQUIRE) { return Batch {} }
+    if !PipeWire.swap(m.active, mut expected, 1 - bank, ACQ_REL, ACQUIRE) { return Batch {} }
     let ring = m.rings.read_at(bank)
     m.rings.write_at(bank, Ring {})
     if ring.error < 0 { fail .Queue(ring.error) }

@@ -52,7 +52,7 @@ pub extern service PipeWire {
     fn compare(a: u64, b: std.ffi.CStr) -> i32 = "strcmp"
     fn load(addr: std.ffi.MutPtr<u64>, order: i32) -> u64 = "__atomic_load_8"
     fn exchange(addr: std.ffi.MutPtr<u64>, word: u64, order: i32) -> u64 = "__atomic_exchange_8"
-    fn swap(addr: std.ffi.MutPtr<u64>, @ptr mut expected: [u64], word: u64, weak: bool, success: i32, failure: i32) -> bool = "__atomic_compare_exchange_8"
+    fn swap(addr: std.ffi.MutPtr<u64>, @ptr mut expected: [u64], word: u64, success: i32, failure: i32) -> bool = "__atomic_compare_exchange_8"
 }
 
 @repr(C) @derive(Copy)
