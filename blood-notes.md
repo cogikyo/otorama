@@ -43,13 +43,14 @@ It subtracts their difference from `batch.end_ns`.
 A partial hop can report a hit before the next FFT.
 
 Each surface owns a `Motion` with a cursor into the engine’s shared, bounded history.
-Its cutoff is `(now + pane.period).saturating_sub(h.delay)`.
-In `pane.motion.step(h.engine, cutoff, v.settings)`, Blood borrows the receiver mutably and the engine read-only.
+The host subtracts any delay beyond one display period from `now` to get the cutoff.
+In `pane.motion.step(h.engine, cutoff, period, v.settings)`, Blood borrows the receiver mutably and the engine read-only.
 A fast output can advance without consuming a slower output’s hits.
 
 With silent buffers, the engine lets the windows drain, then skips FFTs while it checks incoming levels.
 Even if buffers stop altogether, the bars can finish falling.
-Since `Bar` has `@derive(Copy)`, `Motion.step` uses `let bar = m.bars[i]` to project the fall on a copy without advancing the stored bar between audio hops.
+Since `Bar` has `@derive(Copy)`, `let bar = m.bars[i]` would advance only a copy.
+Call `m.bars[i].advance(...)` directly so the next paint starts with the height and velocity from this one.
 
 Once visible motion settles and no history is pending, a clean surface needs no redraw timer.
 Peak caps only count toward that decision if the shader uses them.

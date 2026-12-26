@@ -8,7 +8,13 @@ float level(float fraction) {
     float frequency = abs(fract(fraction + 0.5) * 2.0 - 1.0);
     float position = clamp(frequency * float(BANDS) - 0.5, 0.0, float(BANDS - 1));
     int i = int(position);
-    vec2 stereo = mix(bands[i], bands[min(i + 1, BANDS - 1)], fract(position));
+    vec2 a = bands[max(i - 1, 0)];
+    vec2 b = bands[i];
+    vec2 c = bands[min(i + 1, BANDS - 1)];
+    vec2 d = bands[min(i + 2, BANDS - 1)];
+    float t = fract(position);
+    vec2 curve = mix(b, c, smoothstep(0.0, 1.0, t));
+    vec2 stereo = clamp(curve + 0.5 * t * (1.0 - t) * mix(c - a, b - d, t), 0.0, 1.0);
     return max(stereo.x, stereo.y);
 }
 
@@ -32,13 +38,14 @@ vec4 paint(vec2 pixel) {
     float depth = dot(p, axis) - base;
     float side = abs(dot(p, vec2(-axis.y, axis.x)));
     float height = level(index / count);
-    float extent = (outer - base) * clamp(reach * height * height, 0.0, 1.0);
+    float travel = (outer - base) * clamp(reach, 0.0, 1.0);
+    float extent = travel * pow(height, 1.4);
 
     float aa = 0.5 * (abs(axis.x) + abs(axis.y));
     float halfWidth = 0.5 * max(thickness, 0.0);
     float coverage = smoothstep(0.0, 1.5, halfWidth - side) * span(depth, 0.0, extent, aa);
 
-    vec3 blue = color * (0.69 + max(depth, 0.0) / max(gradient, 1.0));
+    vec3 blue = color * (0.58 + gradient * max(depth, 0.0) / max(travel, 1.0));
     float strike = clamp(tip, 0.0, 1.0) * smoothstep(0.2, 0.8, hit) * smoothstep(2.0, 12.0, extent);
     float light = strike * (1.0 - smoothstep(0.0, 6.0, extent - depth));
     return vec4(mix(blue, vec3(1.0), 0.65 * light), coverage);

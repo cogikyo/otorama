@@ -121,13 +121,15 @@ priv fn paint(mut h: Host, samples: bool) -> u64 needs { Wl, std.Unsafe, std.sys
             continue
         }
         let v = h.scene.views[pane.index]
-        let cutoff = (now + pane.period).saturating_sub(h.delay)
-        let changed = pane.motion.step(h.engine, cutoff, v.settings)
+        let wait = h.delay.saturating_sub(pane.period)
+        let cutoff = now.saturating_sub(wait)
+        let period = if pane.period == 0 { 16_666_667 } else { pane.period }
+        let changed = pane.motion.step(h.engine, cutoff, period, v.settings)
         if !changed && !pane.dirty {
             pane.due = if pane.motion.active() {
-                now + (if pane.period == 0 { 16_666_667 } else { pane.period })
+                now + period
             } else if h.engine.next(cutoff) is .Some(at) {
-                (at + h.delay).saturating_sub(pane.period)
+                at + wait
             } else {
                 std.u64.MAX
             }

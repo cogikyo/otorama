@@ -7,9 +7,8 @@ layer = "bottom"
 anchor = "top"
 width = 480
 height = 144
-attack_ms = 12
-release_ms = 255
-gain_db = -14
+attack_ms = 96
+release_ms = 210
 tilt_db = 2.25
 
 [view.params]

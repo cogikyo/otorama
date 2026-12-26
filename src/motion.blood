@@ -2,37 +2,54 @@ namespace otorama.spectrum
 
 @derive(Copy, Show)
 pub struct Settings {
-    pub attack_ms: f32 = 8.0
-    pub release_ms: f32 = 230.0
+    pub attack_ms: f32 = 96.0
+    pub release_ms: f32 = 220.0
     pub gain_db: f32 = 0.0
-    pub tilt_db: f32 = 3.0
-    pub smooth: f32 = 0.0
+    pub tilt_db: f32 = 1.5
+    pub smooth: f32 = 1.0
     pub auto_gain: bool = false
 }
 
 @derive(Copy)
 priv struct Bar {
+    sample: f32 = 0.0
     target: f32 = 0.0
+    envelope: f32 = 0.0
     height: f32 = 0.0
-    falling: f32 = 0.0
+    velocity: f32 = 0.0
     peak: f32 = 0.0
     hold: f32 = 0.0
 }
 
 priv const STEPS: f32 = 1024.0
 
-priv fn Bar.advance(mut b: Bar, target: f32, ms: f32, attack: f32, release: f32) {
-    b.target = target
-    if target > 0.0 && (target - b.height).abs() < 0.5 / STEPS {
-        b.falling = 0.0
-    } else if target >= b.height {
-        b.height += (target - b.height) * attack
-        b.falling = 0.0
-    } else {
-        let dt = if release > ms { ms / release } else { 1.0 }
-        b.height = std.f32.max(target, b.height - dt * (2.0 * b.falling + dt))
-        b.falling = if b.height > target { b.falling + dt } else { 0.0 }
+@derive(Copy)
+priv struct Spring {
+    rate: f32
+    decay: f32
+}
+
+priv fn spring(ms: f32, duration: f32, factor: f32) -> Spring {
+    if duration <= 0.0 || ms > 10.0 * duration { return Spring { rate: 0.0, decay: 0.0 } }
+    if ms == 0.0 { return Spring { rate: 0.0, decay: 1.0 } }
+    let rate = factor / duration
+    Spring { rate, decay: audio.fast_exp(-ms * rate) }
+}
+
+priv fn Bar.advance(mut b: Bar, target: f32, ms: f32, up: Spring, down: Spring) {
+    b.envelope = std.f32.max(target, (b.envelope + 0.055) * down.decay - 0.055)
+    let s = if b.envelope >= b.height { up } else { down }
+    let offset = b.height - b.envelope
+    let change = (b.velocity + s.rate * offset) * ms
+    b.height = b.envelope + s.decay * (offset + change)
+    b.velocity = s.decay * (b.velocity - s.rate * change)
+    if b.height > 1.0 || b.height < 0.0 || (b.envelope == 0.0 && b.height < 0.5 / STEPS) {
+        b.height = if b.height > 1.0 { 1.0 } else { 0.0 }
+        b.velocity = 0.0
     }
+}
+
+priv fn Bar.cap(mut b: Bar, target: f32, ms: f32) {
     b.peak -= std.f32.max(0.0, ms - b.hold) / 750.0
     b.hold = std.f32.max(0.0, b.hold - ms)
     let top = std.f32.max(target, b.height)
@@ -88,37 +105,28 @@ priv fn Motion.pulse(m: Motion, at: u64) -> f32 {
 priv fn Motion.level(m: Motion, f: Frame, i: u64, gain: f32, tilt: f32) -> f32 {
     if f.db[i] <= -120.0 { return 0.0 }
     let db = f.db[i] + gain + tilt * m.octaves[i / 2]
-    std.f32.clamp((db + 85.0) / 65.0, 0.0, 1.0)
+    std.f32.clamp((db + 60.0) / 46.0, 0.0, 1.0)
 }
 
-priv fn rise(ms: f32, attack: f32) -> f32 {
-    if attack > 0.0 { 1.0 - audio.fast_exp(-ms / attack) } else { 1.0 }
+priv fn Motion.target(m: Motion, i: u64, smooth: f32) -> f32 {
+    let center = m.bars[i].target
+    if smooth == 0.0 { return center }
+    let band = i / 2
+    let channel = i % 2
+    let left = m.bars[2 * band.saturating_sub(1) + channel].target
+    let right = m.bars[2 * std.num.min(band + 1, BANDS - 1) + channel].target
+    let far_left = m.bars[2 * band.saturating_sub(2) + channel].target
+    let far_right = m.bars[2 * std.num.min(band + 2, BANDS - 1) + channel].target
+    let blend = (6.0 * center + 4.0 * (left + right) + far_left + far_right) / 16.0
+    std.f32.lerp(center, blend, smooth)
 }
 
-priv fn Motion.advance(mut m: Motion, f: Frame, settings: Settings) {
-    let hop = 1000.0 * HOP.to_f32() / RATE.to_f32()
-    let gap = elapsed(f.at, m.last)
-    let attack = rise(hop, settings.attack_ms)
+priv fn Motion.collect(mut m: Motion, f: Frame, settings: Settings, first: bool) {
     let gain = settings.gain_db + (if settings.auto_gain { f.correction } else { 0.0 })
     for i in 0..m.bars.len() {
-        if m.last > 0 && gap > 2.0 * hop {
-            m.bars[i].advance(0.0, gap - hop, 0.0, settings.release_ms)
-        }
-        let target = m.level(f, i, gain, settings.tilt_db)
-        if settings.smooth > 0.0 {
-            let sum = 2.0 * target
-            let weight: f32 = 2.0
-            if i >= 2 {
-                sum += m.level(f, i - 2, gain, settings.tilt_db)
-                weight += 1.0
-            }
-            if i + 2 < m.bars.len() {
-                sum += m.level(f, i + 2, gain, settings.tilt_db)
-                weight += 1.0
-            }
-            target = std.f32.lerp(target, sum / weight, settings.smooth)
-        }
-        m.bars[i].advance(target, hop, attack, settings.release_ms)
+        let sample = m.level(f, i, gain, settings.tilt_db)
+        m.bars[i].sample = sample
+        m.bars[i].target = if first { sample } else { std.f32.max(sample, m.bars[i].target) }
     }
     m.last = f.at
     m.block_ms = f.block_ms
@@ -128,7 +136,7 @@ priv fn visible(x: f32) -> f32 {
     (x * STEPS).round() / STEPS
 }
 
-pub fn Motion.step(mut m: Motion, e: Engine, cutoff_ns: u64, settings: Settings) -> bool {
+pub fn Motion.step(mut m: Motion, e: Engine, cutoff_ns: u64, period_ns: u64, settings: Settings) -> bool {
     if m.generation != e.generation || m.cursor < oldest(e) || cutoff_ns < (m.cutoff ?? 0) {
         for b in mut m.bars { b = Bar {} }
         m.cursor = oldest(e)
@@ -142,6 +150,8 @@ pub fn Motion.step(mut m: Motion, e: Engine, cutoff_ns: u64, settings: Settings)
         return false
     }
     let missed = if m.cutoff == .Some(cutoff_ns) { m.hit } else { 0.0 }
+    let fresh = false
+    let period = elapsed(period_ns, 0)
     while m.cursor < e.count {
         let frame = e.history[m.cursor % HISTORY]
         if frame.at > cutoff_ns { break }
@@ -152,26 +162,34 @@ pub fn Motion.step(mut m: Motion, e: Engine, cutoff_ns: u64, settings: Settings)
                 missed = std.f32.max(missed, frame.hit)
             }
         }
-        if frame.spectrum { m.advance(frame, settings) }
+        if frame.spectrum && elapsed(cutoff_ns, frame.at) <= frame.block_ms + period {
+            m.collect(frame, settings, !fresh)
+            fresh = true
+        }
         m.cursor += 1
     }
+    if !fresh {
+        let held = elapsed(cutoff_ns, m.last) <= m.block_ms
+        for b in mut m.bars { b.target = if held { b.sample } else { 0.0 } }
+    }
+    let gap = if m.cutoff is .Some(previous) { elapsed(cutoff_ns, previous) } else { period }
+    let ms = if m.moving { gap } else { period }
+    let up = spring(ms, settings.attack_ms, 3.89)
+    let down = spring(ms, settings.release_ms, 5.0)
     let hit = std.f32.max(missed, m.pulse(cutoff_ns))
     let changed = m.hit != hit
     m.hit = hit
     m.moving = hit > 0.0
     m.capped = false
     m.cutoff = .Some(cutoff_ns)
-    let age = elapsed(cutoff_ns, m.last)
-    let held = std.f32.min(age, m.block_ms + 20.0)
-    let attack = rise(held, settings.attack_ms)
     for i in 0..m.bars.len() {
-        let bar = m.bars[i]
-        if held > 0.0 { bar.advance(bar.target, held, attack, settings.release_ms) }
-        if age > held { bar.advance(0.0, age - held, 0.0, settings.release_ms) }
-        let level = visible(bar.height)
-        let cap = visible(bar.peak)
+        let target = m.target(i, settings.smooth)
+        m.bars[i].advance(target, ms, up, down)
+        m.bars[i].cap(target, gap)
+        let level = visible(m.bars[i].height)
+        let cap = visible(m.bars[i].peak)
         changed = changed || level != m.bands[i] || (m.show_peaks && cap != m.peaks[i])
-        m.moving = m.moving || level > 0.0
+        m.moving = m.moving || level > 0.0 || m.bars[i].envelope > 0.0
         m.capped = m.capped || cap > 0.0
         m.bands[i] = level
         m.peaks[i] = cap

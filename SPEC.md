@@ -4,7 +4,7 @@ otorama is a Wayland music visualizer that turns system audio into transparent, 
 The name joins 音 _oto_ (sound) and Greek ὅραμα _hórama_ (sight): “seeing sound”.
 
 This working specification describes how one host can replace three GLava windows and analyze audio once for all views.
-Aim to match GLava’s smoothness, respond to hits sooner, use fewer resources and let users edit shaders live.
+Aim for smoother motion and faster hits than GLava, lower resource use and live shader edits.
 Support any compositor with [wlr-layer-shell](https://wayland.app/protocols/wlr-layer-shell-unstable-v1).
 Hyprland is the desktop target; its extensions are optional.
 
@@ -36,6 +36,11 @@ Use a 90 px radius, 3.5 px spokes, rotation π/1.75 and no base circle.
 Only a quarter of the ring is visible.
 
 Keep the blue `#6380ec` gradient that brightens toward the tips.
+Set `reach` to 1 on the left, 0.85 on the right and 0.8 on the ring.
+Measure depth as a fraction of that reach, using the full unclipped width for bars and the space outside the radius for spokes.
+Multiply the color by `0.58 + gradient * depth` with `gradient = 1.9` in all three views.
+Use Catmull–Rom interpolation between band centers, clamp to 0–1 and raise the result to the power 1.4 before scaling by reach.
+
 Light the tips briefly on transients, with no permanent glow or idle animation.
 Let users adjust geometry, color, motion and tip light independently per view.
 Turn tip accents off for the baseline comparison.
@@ -80,32 +85,39 @@ Use a click track and slow-motion video to set the target manually and recalibra
 
 ## Spectrum and motion
 
-Use the pure Blood Hann window and radix-2 FFT in `pkg/audio` if they meet the timing budget.
-Transform real samples per channel and normalize magnitudes for window gain and FFT length before converting to dBFS.
-Check the scale with known tones.
-Keep tilt, display gain and motion separate from measured levels and playback sync.
-
 Long windows separate nearby bass frequencies but spread a sharp hit over time.
-Try multiple window sizes as in [CAVA](https://github.com/karlstav/cava) 1.0.0 so short windows can catch onsets without waiting for bass to settle.
-Map the spectrum to log-spaced bands.
-Interpolating extra bars smooths the shape without resolving more frequencies.
+Use multiple window lengths as in [CAVA](https://github.com/karlstav/cava) 1.0.0.
+For 48 kHz stereo `f32`, take a hop every 256 sample frames.
+Run the 512-point radix-2 FFT from `pkg/audio` at five sample rates, halving the rate at each stage.
+This gives the longest window the duration of 8,192 input frames.
+Normalize for the squared Hann window and FFT length before converting to dBFS.
 
-These are **tuning hypotheses** for 48 kHz stereo `f32`, to test with tones, impulses and music:
+Keep 48 logarithmic bands per channel from 30 Hz to 8 kHz.
+This gives the midrange more space while keeping treble in the tapered end of the strip.
+Apply `gain_db` (default 0) and `tilt_db` (default +1.5 dB per octave relative to 1 kHz) to the measured peaks.
+Map −60 to −14 dBFS linearly to 0–1 and clamp outside that range.
+With `auto_gain = true`, add the shared correction toward a −20 dBFS peak, cutting up to 6 dB in 600 ms and boosting up to 6 dB in 11 s during playback.
+Leave it off by default to preserve changes in loudness.
 
-| Control            | Starting point                                                         |
-| ------------------ | ---------------------------------------------------------------------- |
-| FFT sizes          | 8192 bass (5.9 Hz bin spacing), 2048 or 4096 mids, 512 treble          |
-| Crossovers and hop | Near 150 Hz and 1.5 kHz; advance 256–512 samples                       |
-| Bands              | 30 Hz–16 kHz, ⅙–⅓ octave; peak bin with log-scale edge interpolation   |
-| Display            | Map −85 to −25 dBFS to 0–1; try +3 to +4.5 dB/octave tilt              |
-| Auto gain          | Halve in 600 ms on overshoot; double in 11,000 ms only during playback |
-| Envelope           | Attack in 5–15 ms; accelerate the fall over 150–400 ms                 |
-| Peak caps          | Hold for 500 ms, then fall over 750 ms                                 |
-
-Advance motion by elapsed time in milliseconds, independent of frame count.
-Allow weighted smoothing across adjacent bands.
 Give each surface **its own read position** in the shared history.
-At each paint, preserve peaks and hits between the previous and current audio cutoffs so a fast output cannot consume a slower output’s transients.
+Subtract the part of the sink delay that exceeds one display period from the current time.
+Never read ahead of that cutoff.
+Take the maximum in each band over the new hops so a short hit can move the bars on the first frame.
+After a missed paint, ignore spectrum data more than one audio block and one display period behind the cutoff.
+Between batches, keep the last sample for at most one audio block, then let it go.
+
+Blend each target with its neighbors on the same channel using weights `[1, 4, 6, 4, 1] / 16`, repeating the end bands at the boundaries.
+`smooth` mixes the original target (0) with this weighted result (1, the default).
+Advance each band’s envelope, height and velocity once per paint by elapsed time.
+On waking from rest, use one display period for the first step.
+
+The envelope catches rises immediately and decays exponentially with a small downward bias so it reaches zero.
+A critically damped spring follows the envelope, keeping its velocity through direction changes.
+`attack_ms` (96) sets the time to reach 90% of a sustained step.
+`release_ms` (220) sets the approximate time for the envelope and spring together to fall from full scale to 10%.
+Zero makes that direction immediate.
+Hold peak caps for 500 ms, then lower them at a rate of one unit per 750 ms.
+Keep `hit` independent of the spring and let a full pulse decay over 120 ms.
 
 Use [Kwybars 0.3.1](https://github.com/naurissteins/Kwybars/tree/0.3.1) as a reference for detecting hits and silence.
 After sustained silence, skip FFTs while a cheap level check listens for new audio.

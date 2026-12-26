@@ -23,7 +23,7 @@ vec4 paint(vec2 pixel) {
     float frequency = (float(i) + 0.5) / float(notes);
     float hang = 0.98 - 0.27 * frequency - 0.20 * abs(lane) + 0.06 * lane;
     float rest = (resolution.y - r - 1.0) * hang;
-    vec2 drop = rest * (1.0 - clamp(lift, 0.0, 0.8) * level * level);
+    vec2 drop = rest * (1.0 - clamp(lift, 0.0, 0.8) * pow(level, vec2(1.4)));
     vec2 dy = pixel.y - drop;
     vec2 visible = smoothstep(0.0, 0.38, level);
 

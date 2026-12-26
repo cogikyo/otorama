@@ -9,21 +9,19 @@ x = 1
 y = 195
 width = 120
 height = 2110
-attack_ms = 8
-release_ms = 230
-gain_db = -18
-tilt_db = 1.5
+attack_ms = 96
+release_ms = 220
 
 [view.params]
 color = "#6380ec"
 thickness = 2
 gap = 2
 right = 0
-reach = 0.84
+reach = 1.0
 low_taper = 0.15
 high_taper = 0.25
 exponent = 2.2
-gradient = 69
+gradient = 1.9
 tip = 0.0
 
 [[view]]
@@ -35,21 +33,19 @@ x = 0
 y = 316
 width = 100
 height = 1924
-attack_ms = 8
-release_ms = 230
-gain_db = -18
-tilt_db = 1.5
+attack_ms = 96
+release_ms = 220
 
 [view.params]
 color = "#6380ec"
 thickness = 2
 gap = 2
 right = 1
-reach = 0.56
+reach = 0.85
 low_taper = 0.15
 high_taper = 0.25
 exponent = 2.2
-gradient = 69
+gradient = 1.9
 tip = 0.0
 
 [[view]]
@@ -61,17 +57,15 @@ x = -200
 y = -200
 width = 400
 height = 400
-attack_ms = 8
-release_ms = 120
-gain_db = -18
-tilt_db = 0
+attack_ms = 84
+release_ms = 165
 
 [view.params]
 color = "#6380ec"
 radius = 90
-reach = 0.6
+reach = 0.8
 spokes = 180
 thickness = 3.5
 rotation = 1.795195802
-gradient = 180
+gradient = 1.9
 tip = 0.0

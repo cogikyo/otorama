@@ -30,7 +30,7 @@ priv struct Octave {
 }
 
 priv fn edge(i: u64) -> f32 {
-    30.0 * (16000.0f32 / 30.0).pow(i.to_f32() / BANDS.to_f32())
+    30.0 * (8000.0f32 / 30.0).pow(i.to_f32() / BANDS.to_f32())
 }
 
 priv fn center(i: u64) -> f32 {

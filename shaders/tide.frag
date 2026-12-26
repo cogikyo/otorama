@@ -24,7 +24,7 @@ vec2 wave(float x) {
 vec4 paint(vec2 pixel) {
     vec2 level = wave(pixel.x / resolution.x);
     float height = max(0.0, resolution.y - 2.0) * clamp(reach, 0.0, 1.0);
-    vec2 crest = height * level * level * vec2(1.0, 0.74);
+    vec2 crest = height * pow(level, vec2(1.4)) * vec2(1.0, 0.74);
     float low = min(crest.x, crest.y);
     float high = max(crest.x, crest.y);
     float y = resolution.y - pixel.y;

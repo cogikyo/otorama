@@ -90,7 +90,7 @@ The host supplies `#version`, `main` and these inputs:
 
 - `pixel` is the physical pixel center from the view’s top left, with `y` increasing down.
   `resolution` is the full view size even when clipped.
-- `bands` holds 48 (`BANDS`) stereo levels from 30 Hz to 16 kHz, low to high.
+- `bands` holds 48 (`BANDS`) stereo levels from 30 Hz to 8 kHz, low to high.
   Each `vec2` ranges from 0 to 1, left in `.x` and right in `.y`.
   Replace `bands[i]` with `peaks[i]` to see held peaks.
 - `hit` is a short 0–1 pulse on sudden sounds. It lights the white line above the bars.
@@ -136,15 +136,28 @@ Use whole physical pixels for `width`, `height`, `x` and `y`.
 Positive offsets always move right and down, so `y = -20` lifts a bottom strip.
 Only `top` and `bottom` allow `width = 0` to span the screen; only `left` and `right` allow `height = 0`.
 
-**Tune the bars** alongside placement in `[[view]]`, before `[view.params]`, then save.
-These settings don’t change the playback sync offset.
+**Tune motion** in `[[view]]`, before `[view.params]`, then save.
+The bars start moving on the first frame that sees a hit.
+The times below describe the spring’s response in `bands`, before the shader shapes the bars.
 
-- Try `release_ms = 120` instead of the default 230 for a faster fall.
-  Lower `attack_ms` for a quicker rise.
-- Raise `gain_db` for taller bars.
-  `auto_gain = true` adds the host’s shared gain correction to this view.
-- `tilt_db` adjusts gain per octave relative to 1 kHz. Positive values favor treble.
-  `smooth` (0–1) blends neighboring frequency bands.
+- `attack_ms = 96`: time to reach 90% of a sustained level from rest.
+- `release_ms = 220`: about how long a full band takes to fall to 10% after the signal stops.
+- `smooth = 1`: blend two neighbors on each side of a band, separately for each channel.
+  Try `0.5` for more distinct notes or `0` for no blend.
+
+Set either time to zero for an immediate rise or fall.
+These settings don’t change `delay_ms`.
+
+**Tune levels** in the same table.
+`gain_db` defaults to 0. Raise it for taller bars.
+`tilt_db` defaults to +1.5 dB per octave above 1 kHz, with an equal cut below.
+The host maps the adjusted range from −60 to −14 dBFS to 0–1.
+Set `auto_gain = true` to add a shared gain correction that turns down loud peaks and slowly boosts quiet passages.
+It’s off by default so a loud chorus keeps its contrast with a quiet verse.
+
+In Costello’s `[view.params]`, `reach` sets the fraction of available width or spoke length a full bar uses.
+`gradient = 1.9` adds 1.9 times the base color across that distance, starting at 0.58 times the color at the root.
+Keep `gradient` the same when you resize a view.
 
 ## Match the picture to playback
 
