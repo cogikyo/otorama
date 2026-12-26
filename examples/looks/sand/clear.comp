@@ -1,0 +1,10 @@
+#version 430
+#include "lab.glsl"
+#define UPDATE
+#include "air.glsl"
+layout(local_size_x=256) in;
+layout(std430) buffer Bed { uvec2 deposits[]; };
+void main() {
+    deposits[gl_GlobalInvocationID.x]=uvec2(0);
+    if(gl_GlobalInvocationID.x<4096u) levels[gl_GlobalInvocationID.x]=0u;
+}

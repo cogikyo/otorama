@@ -1,0 +1,29 @@
+#version 430
+#include "lab.glsl"
+#define EXPOSE
+#include "sprite.glsl"
+#include "orbit.glsl"
+layout(local_size_x = 128) in;
+shared uint count[2];
+shared uint base[2];
+
+void main() {
+    uint i = gl_LocalInvocationID.x;
+    int id = int(gl_GlobalInvocationID.x);
+    int last = since < 2. ? limit : since < 8.5 ? knotEnd : echoEnd;
+    if (i < 2) count[i] = 0u;
+    barrier();
+    Sprite star;
+    bool soft;
+    bool visible = id < last && expose(id, false, 0., star, soft);
+    uint group = visible && soft ? 1u : 0u, slot;
+    if (visible) slot = atomicAdd(count[group], 1u);
+    barrier();
+    if (i < 2) base[i] = atomicAdd(uInstances[i], count[i]);
+    barrier();
+    if (!visible) return;
+    int index = int(base[group] + slot);
+    if (soft) index = limit - 1 - index;
+    axes[index] = star.axis;
+    tints[index] = star.tint;
+}

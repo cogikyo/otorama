@@ -1,0 +1,206 @@
+#version 430
+#include "light.glsl"
+#define UPDATE
+#include "signal.glsl"
+layout(local_size_x=192) in;
+shared float steady[192];
+shared vec4 energy[192];
+shared vec4 balance[192];
+shared vec2 attackLow[192];
+shared float glide[48];
+
+vec4 modes(ivec2 notes) {
+    vec2 hz = 30.*pow(vec2(600.), (vec2(notes)+.5)/192.);
+    float width = clamp(360.*pow(hz.x/400.,-.55),60.,450.);
+    float petals = 2.*roundEven(clamp(2.+1.6*log2(hz.x/220.),2.,7.));
+    float other = 2.*roundEven(clamp(2.+2.1*log2(hz.y/185.),1.,9.));
+    return vec4(width, petals, other, 4.3*log2(hz.y/hz.x));
+}
+
+void measure(int j) {
+    int row = max(0,int(roundEven(uNowRow)) - (j<78 ? 3 : 2));
+    vec2 sum = vec2(0.);
+    vec4 a = vec4(0.);
+    vec3 low = vec3(100.);
+    for(int k=0;k<9;k++) {
+        vec2 raw = texelFetch(uHistory,ivec2(j,min(row+k,255)),0).xy;
+        float v = .5*(raw.x+raw.y);
+        if(k<4) {
+            a[k]=v;
+            sum+=raw;
+        }
+        low = min(low,vec3(v,max(v,low.x),max(v,low.y)));
+    }
+    steady[j]=low.z;
+    vec2 flux=max(a.xy-a.zw,0.);
+    energy[j]=vec4(a.zw*a.zw,flux*flux);
+    balance[j]=vec4(sum,a.x*a.x,j<50 ? a.x*a.x : 0.);
+    attackLow[j]=j<50 ? vec2(a.z*a.z,flux.x*flux.x) : vec2(0.);
+    if(j<48) {
+        vec2 v=texelFetch(uGlide,ivec2(j,0),0).rg;
+        glide[j]=max(v.x,v.y);
+    }
+}
+
+bool peak(int j) {
+    return steady[j]>=steady[(j+191)%192] && steady[j]>steady[(j+1)%192] && steady[j]>.00018;
+}
+
+void chord() {
+    int a=0, b=0;
+    float high=0., other=0., incumbent=0.;
+    for(int j=0;j<192;j++) {
+        if(peak(j) && steady[j]>high) {
+            a=j;
+            high=steady[j];
+        }
+        if(abs(j-pair.x)<=2) incumbent=max(incumbent,steady[j]);
+    }
+    if(high==0.) return;
+    b=a;
+    for(int j=0;j<192;j++) {
+        if(peak(j) && abs(j-a)>=5 && steady[j]>=.18*high && steady[j]>other) {
+            other=steady[j];
+            b=j;
+        }
+    }
+    bool change=abs(a-pair.x)>3 || abs(b-pair.y)>6;
+    float threshold=mix(.00031,.008,smoothstep(.012,.064,floorLevel));
+    bool strong=high>2.4*incumbent+threshold;
+    bool accent=struck<3 && (strike>.46 || held>=52);
+    if(uStep==0 || (change && (accent || (held>=48 && strong)))) {
+        pair=ivec2(a,b);
+        first=second;
+        second=modes(pair);
+        if(uStep==0) first=second;
+        held=uStep==0 ? 60 : 0;
+    }
+}
+
+void clamps() {
+    bool moved=false;
+    for(int i=0;i<16;i++) {
+        vec2 w=uWindowInfo[i].xy;
+        moved=moved || boxes[i]!=uWindows[i] || info[i]!=w;
+        boxes[i]=uWindows[i];
+        info[i]=w;
+        slots[i]=-1;
+        for(int j=0;j<uCount;j++)
+            if(owners[i]==uWindowInfo[j].x) slots[i]=j;
+        if(slots[i]<0) owners[i]=0.;
+    }
+    for(int j=0;j<uCount;j++) {
+        int vacant=-1;
+        for(int i=15;i>=0;i--) {
+            if(slots[i]==j) { vacant=-1; break; }
+            if(slots[i]<0) vacant=i;
+        }
+        if(vacant>=0) {
+            owners[vacant]=uWindowInfo[j].x;
+            slots[vacant]=j;
+        }
+    }
+    quiet=moved ? 0 : min(quiet+1,90);
+    if(moved || uStep==0) {
+        channels=0;
+        for(int a=0;a<uCount;a++) for(int b=a+1;b<uCount;b++) {
+            vec4 x=boxes[a]*vec4(3840,2160,3840,2160);
+            vec4 y=boxes[b]*vec4(3840,2160,3840,2160);
+            vec2 lo=max(x.xy,y.xy), hi=min(x.xy+x.zw,y.xy+y.zw);
+            vec2 d=lo-hi;
+            if(d.x>0. && d.x<42. && d.y<0.) slits[channels++]=vec4((lo.x+hi.x)*.5,lo.y,hi.y,d.x*.5);
+            if(d.y>0. && d.y<42. && d.x<0.) slits[channels++]=vec4((lo.y+hi.y)*.5,lo.x,hi.x,-d.y*.5);
+        }
+    }
+}
+
+void hammer(float low) {
+    vec2 rise=sqrt(attackLow[0]+attackLow[1]+attackLow[2]);
+    float slope=rise.y/(.12+rise.x);
+    kickAge=min(kickAge+1,300);
+    if(kickAge>=15 && slope>.56 && low>.16) {
+        float weight=smoothstep(.13,.84,low);
+        float gap=clamp(float(kickAge)*uDt,.24,.96);
+        float force=(.34+.66*weight)*(.68+.32*smoothstep(.56,1.18,slope));
+        spin+=vec4(.379+gap*.36, .417+.293*weight, .277+.14*gap, .86+pan)*force;
+        stroke=min(1.,stroke*.81+force*.44);
+        pulse=force;
+        kickAge=0;
+    }
+    rotation=mod(rotation+spin*.092,vec4(6.28318530718));
+    spin*=.908;
+    pulse*=.885;
+    stroke*=kickAge>50 ? .966 : .996;
+    rhythm+=.08*(stroke-rhythm);
+}
+
+void lamp() {
+    float best=-1.;
+    vec3 dye=vec3(1.);
+    for(int j=0;j<5;j++) {
+        vec3 c=lin(uAlbum[j]);
+        vec3 lab=oklab(c);
+        float score=length(lab.yz)*(j==3 ? 1.6 : 1.);
+        if(score>best) {
+            best=score;
+            dye=c/max(.025,dot(c,vec3(.299,.587,.114)));
+        }
+    }
+    dye=mix(vec3(1.),dye,smoothstep(.01,.1,best));
+    colorant=mix(colorant,dye,uStep==0 ? 1. : .016);
+}
+
+void main() {
+    int j=int(gl_LocalInvocationIndex);
+    measure(j);
+    barrier();
+    for(int s=96;s>=3;s/=2) {
+        if(j<s) {
+            energy[j]+=energy[j+s];
+            balance[j]+=balance[j+s];
+            attackLow[j]+=attackLow[j+s];
+        }
+        barrier();
+    }
+    if(j!=0) return;
+    if(uStep==0) {
+        pair=ivec2(77,87);
+        first=second=modes(pair);
+        held=struck=fell=kickAge=600;
+    }
+    vec4 power=sqrt(energy[0]+energy[1]+energy[2]);
+    float hearing=.013+.157*smoothstep(.015,.07,floorLevel);
+    if(uStep<60) hearing=.17;
+    vec2 attack=power.zw/(hearing+.52*power.xy);
+    vec4 stereo=balance[0]+balance[1]+balance[2];
+    float strength=sqrt(stereo.z), low=sqrt(stereo.w);
+    held=min(held+1,600);
+    struck=min(struck+1,600);
+    fell=min(fell+1,600);
+    bool drop=fell>150 && uStep>160 && low>.26+2.4*bassLevel;
+    bassLevel+=.018*(low-bassLevel);
+    if(drop) fell=0;
+    strike=0.;
+    if(drop || (struck>=9 && attack.y>.43 && attack.x<attack.y)) {
+        float charge=.68+.32*min(1.,float(struck)/(.47*60.));
+        strike=drop ? 1. : charge*.88*tanh(.93*attack.y)*mix(.66,1.,hearing/.17);
+        struck=0;
+    }
+    rest=strength<.001 ? min(90,rest+1) : 0;
+    if(held>=30 && rest==0) chord();
+    crossing=min(1.,float(held)/(.385*60.));
+    float span=24.+.163*second.x;
+    if(uStep==0) pitch=span;
+    pitchSpeed+=uDt*(58.*(span-pitch)-15.*pitchSpeed);
+    pitch+=uDt*pitchSpeed;
+    floorLevel+=.015*(strength-floorLevel);
+    drive+=.16*(strength/(strength+.195)-drive);
+    pan+=.065*((stereo.y-stereo.x)/(.03+stereo.x+stereo.y)-pan);
+    tension+=.07*((strength-floorLevel)/(.09+strength+floorLevel)-tension);
+    bass=treble=0.;
+    for(int i=0;i<13;i++) bass=max(bass,glide[i]);
+    for(int i=32;i<48;i++) treble=max(treble,glide[i]);
+    hammer(low);
+    lamp();
+    clamps();
+}

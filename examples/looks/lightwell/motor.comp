@@ -1,0 +1,148 @@
+#version 430
+#include "lab.glsl"
+#define UPDATE
+#include "motor.glsl"
+layout(local_size_x = 192) in;
+shared vec2 volume[48];
+shared vec2 changes[192];
+shared vec2 peaks[192];
+const float tau = 6.28318530718;
+
+void measure(int i) {
+    float row = clamp(uNowRow - .53, 0., 252.);
+    ivec2 q = ivec2(i, int(row));
+    vec2 now =
+        mix(texelFetch(uHistory, q, 0).rg, texelFetchOffset(uHistory, q, 0, ivec2(0, 1)).rg, fract(row));
+    vec2 prior = mix(texelFetchOffset(uHistory, q, 0, ivec2(0, 2)).rg,
+                     texelFetchOffset(uHistory, q, 0, ivec2(0, 3)).rg, fract(row));
+    changes[i] = max(vec2(0.), log((.001 + now) / (.001 + prior)));
+    vec2 low =
+        i < 50 ? texelFetch(uHistory, ivec2(i, int(max(0., roundEven(uNowRow - 2.13)))), 0).rg : vec2(0.);
+    peaks[i] = vec2(max(now.x, now.y), max(low.x, low.y));
+    if (i < 48) volume[i] = texelFetch(uGlide, ivec2(i, 0), 0).rg;
+}
+
+void main() {
+    int i = int(gl_LocalInvocationID.x);
+    measure(i);
+    barrier();
+    if (i != 0) return;
+    if (uStep == 0) {
+        flux = 1.1;
+        bright = .2;
+    }
+    vec3 gold = uAlbum[0];
+    for (int j = 1; j < 5; j++) {
+        vec3 rgb = uAlbum[j];
+        if (rgb.r - rgb.b > gold.r - gold.b) gold = rgb;
+    }
+    float tint = gold.r > gold.b + .18 ? clamp(pow(gold.g / gold.r, 2.65), .13, .33) : .19;
+
+    vec2 peak = vec2(0.), rise = vec2(0.);
+    float strongest = 0.;
+    int note = 0;
+    for (int j = 0; j < 192; j++) {
+        peak = max(peak, peaks[j]);
+        if (j >= 65) {
+            vec2 c = changes[j];
+            rise += c;
+            if (c.x + c.y > strongest) {
+                strongest = c.x + c.y;
+                note = j - 65;
+            }
+        }
+    }
+    dry = peak.x > .00015 ? 0. : dry + uDt;
+    activeLight = 1. - smoothstep(.6, 2.18, dry);
+    if (activeLight == 0.) return;
+    float bass = 0., mid = 0., top = 0., pan = 0.;
+    vec2 melody = vec2(0.);
+    for (int j = 0; j < 48; j++) {
+        vec2 lr = volume[j];
+        float v = (lr.x + lr.y) * .5;
+        if (j < 10) bass = max(bass, v);
+        if (j >= 11 && j < 30) mid += v / 19.;
+        if (j >= 30) top = max(top, v);
+        if (j >= 10 && j < 32) pan += (lr.y - lr.x) / 22.;
+        if (j >= 10 && j < 36) melody += vec2(float(j - 10) / 25., 1.) * v * v * v * v;
+    }
+    steer.y = mix(steer.y, tanh(8. * pan), 1. - exp(-7. * uDt));
+    drive.y = mix(drive.y, top, 1. - exp(-8. * uDt));
+    bright = mix(bright, top, 1. - exp(-.75 * uDt));
+    float pull = smoothstep(.055, .24, top - bright + .22 * mid) * (1. - smoothstep(.28, .68, bass));
+    drive.z = mix(drive.z, pull, 1. - exp(-3. * uDt));
+    rise /= 127.;
+    float delta = (rise.x + rise.y) * 4.343;
+    flux = mix(flux, delta, 1. - exp(-1.8 * uDt));
+    refractory -= uDt;
+    for (int j = 0; j < 4; j++) {
+        relays[j].x += uDt;
+        relays[j].z *= exp(-1.46 * uDt);
+    }
+    drive.w *= exp(-11.2 * uDt);
+    float strength = delta / (.71 + 1.25 * flux);
+    if (strength > .85 && refractory <= 0.) {
+        refractory = .165;
+        for (int j = 3; j > 0; j--) relays[j] = relays[j - 1];
+        drive.w = tanh(.42 * strength);
+        relays[0] = vec4(0., tanh(9. * (rise.y - rise.x) + 4. * pan), drive.w, float(note) / 127.);
+    }
+
+    float cover = 0., focus = 0.;
+    for (int j = 0; j < uCount; j++) {
+        vec4 win = uWindows[j];
+        vec3 info = uWindowInfo[j];
+        cover += win.z * win.w * info.y;
+        if (info.z > 0.) focus = (2. * win.x + win.z - 1.) * info.y;
+    }
+    steer.w = mix(steer.w, min(1., cover), 1. - exp(-5. * uDt));
+    steer.z = mix(steer.z, focus, 1. - exp(-6. * uDt));
+    float sustain = .56 * smoothstep(.18, 1.06, bass) + .53 * peak.y / (peak.y + .043);
+    swell = mix(swell, sustain, 1. - exp(-uDt * (sustain > swell ? 16. : 2.6)));
+    float load = smoothstep(0., .4, mid + .38 * top);
+    relief = max(relief - uDt, 0.);
+    reserve = mix(reserve, sustain, 1. - exp(-1.9 * uDt));
+    float voice = smoothstep(.018, .60, melody.y) * (1. - smoothstep(.21, .69, reserve));
+    float pitch = melody.x / max(.002, melody.y);
+    if (uStep == 0) resonance.y = pitch;
+    resonance.x = mix(resonance.x, voice, 1. - exp(-1.65 * uDt));
+    resonance.y = mix(resonance.y, pitch, 1. - exp(-uDt * 3.1));
+    resonance.z = mod(resonance.z + uDt * (.18 * load + mid * .92 + .24 * resonance.y), tau * 4.);
+    resonance.w = mix(resonance.w, voice * (1. - drive.z * .68), 1. - exp(-uDt * 3.8));
+    lantern.xy = vec2(cos(resonance.z), sin(resonance.z));
+    lantern.zw = vec2(.49 + .39 * sin(resonance.z * .75), .49 + .37 * cos(resonance.z * .75));
+    orbit = mod(orbit + uDt * vec4(.019 * load + .034 * swell + .063 * top,
+                                   .38 * mid + .15 * bass + .14 * resonance.y,
+                                   .11 * abs(pan) + .014 * bass + .017 * mid, .53 * top + .22 * load),
+                tau);
+    cam = vec4(.5 - .5 * cos(orbit.x), sin(orbit.y), cos(orbit.z), sin(orbit.w));
+    float day = cam.x * (.45 + .55 * cam.z * cam.z);
+    amber = mix(vec3(1., tint, .026), vec3(1., .51, .17), day);
+    if (uStep > 240 && reserve < .19 && sustain > .65 && relief == 0.) relief = 1.6;
+    ignition = 1.6 - relief;
+    float kick = smoothstep(1., 1.54, relief);
+    float target = dry > .1 ? 0. : (.17 * load + .43 * swell + .49 * sustain) * (1. - .80 * drive.z);
+    float w = target > open ? 13. : 7.5;
+    velocity += uDt * ((target - open) * w * w - 1.59 * w * velocity);
+    open += uDt * velocity;
+    for (int j = 0; j < 14; j++) {
+        float a = float(j) * tau / 14.;
+        float lobes = mix(cos(2. * a + orbit.y), sin(3. * a - orbit.w), cam.x);
+        float bank = cos(a + orbit.x + orbit.z);
+        float eccentric = .71 * lobes + .29 * bank;
+        float limit = 1. - (.064 + .12 * cam.x) * (1. - eccentric);
+        float liftTarget = limit * target + resonance.w * (.092 + .061 * bank) * load;
+        float frequency = (liftTarget > vane[j] ? 13. : 7.5) * (1. + .37 * eccentric);
+        rate[j] += uDt * ((liftTarget - vane[j]) * frequency * frequency - 1.59 * frequency * rate[j]);
+        vane[j] += uDt * rate[j];
+    }
+    for (int j = 42; j > 0; j--) pressure[j] = pressure[j - 1];
+    pressure[0] = swell * (.52 + .48 * sustain + .55 * kick);
+    for (int j = 0; j < 8; j++) lift[j] = pressure[6 * j];
+    speed = mix(speed, .12 * load + .34 * swell + .4 * top, 1. - exp(-4.7 * uDt));
+    phase = mod(phase + speed * (.84 * cam.z + .16 * cam.y) * uDt, tau);
+    steer.x = mod(steer.x + uDt * (speed * 1.74 + .7 * mid), 4. * tau);
+    drive.x = mix(drive.x, mid, 1. - exp(-3.2 * uDt));
+    float angle = 3.57 + .58 * sin(steer.x) + .2 * steer.y - .43 * steer.z + cam.x * (cam.y + 1.25 * cam.z);
+    lamp = vec3(1.34 + 1.58 * cos(angle), .35 + 1.12 * sin(angle) + .15 * cos(angle), 6.54);
+}

@@ -1,0 +1,26 @@
+#version 430
+#include "lab.glsl"
+#define UPDATE
+#include "air.glsl"
+layout(local_size_x=256) in;
+shared uint end[256];
+void main() {
+    uint lane=gl_LocalInvocationIndex;
+    uint base=16u*lane;
+    uint counts[16];
+    uint sum=0u;
+    for(int i=0;i<16;i++) {
+        counts[i]=sum;
+        sum+=levels[base+i];
+    }
+    end[lane]=sum;
+    barrier();
+    for(uint s=1u;s<256u;s*=2u) {
+        uint add=lane>=s ? end[lane-s] : 0u;
+        barrier();
+        end[lane]+=add;
+        barrier();
+    }
+    for(int i=0;i<16;i++) levels[base+i]=end[lane]-sum+counts[i];
+    if(lane==255u) uInstances[0]=end[lane];
+}

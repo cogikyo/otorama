@@ -1,0 +1,23 @@
+hz = 120
+settle_s = 2.35
+glow = 0.31
+scale = 0.75
+buffers.Motor = 640
+buffers.Forge = "hall.bin"
+textures.patina = "patina.png"
+textures.scene = {scale=1}
+textures.roomZ = {format="depth"}
+textures.cone = {scale=0.2}
+textures.shadow = {format="depth", size=[768,768]}
+textures.rack = {size=[1024,3]}
+step = [{comp="motor.comp"}]
+draw = [
+  {frag="rack.frag", target=["rack"]},
+  {vert="hall.vert", frag="mask.frag", kind=1, vertices=142668, target=["shadow"], clear=true},
+  {vert="covers.vert", frag="covers.frag", mode="strip", vertices=4, instances=16, target=["scene","roomZ"], clear=true},
+  {vert="hall.vert", frag="hall.frag", vertices=142668, target=["scene","roomZ"]},
+  {frag="scatter.frag", target=["cone"]},
+  {frag="resolve.frag"},
+  {vert="lid.vert", frag="lid.frag", mode="strip", vertices=4, instances=64, blend="over"},
+  {vert="lift.vert", frag="lift.frag", mode="strip", vertices=4, instances=256, blend="over"},
+]

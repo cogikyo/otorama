@@ -1,0 +1,118 @@
+#version 430
+#include "lab.glsl"
+#define STEP
+#include "state.glsl"
+layout(local_size_x = 48) in;
+layout(rgba32f) writeonly uniform image2D record;
+
+shared vec2 stereo[48];
+shared float subs[48];
+shared vec3 force[48];
+
+float settle(float value, float target, float tau) {
+    if (uStep == 0 || abs(value - target) < .0001) return target;
+    return mix(target, value, exp(-uDt / tau));
+}
+
+void rhythm(vec3 attack) {
+    float up = max(attack.x * 1.52, .85 * attack.y + .79 * attack.z);
+    float gate = .224 + .148 * strength;
+    float intensity = .42 + .58 * smoothstep(gate, .78, up);
+    float heat = smoothstep(.035, .39, attack.x - .23 * attack.y);
+    activity = settle(activity, max(smoothstep(.18, .47, treble), smoothstep(.25, .75, up)), .53);
+    int n = 0;
+    for (int j = 0; j < hits; ++j) {
+        Hit event = events[j];
+        event.age += uDt * speed;
+        if (event.age < 1.78) events[n++] = event;
+    }
+    hit *= exp(-uDt / .089);
+    if (up > gate && uStep - strike >= 14 && n < 8) {
+        strike = uStep;
+        events[n++] = Hit(0., intensity, heat, float(uStep % 947));
+        hit = intensity;
+    }
+    hits = n;
+    uInstances[2] = uint(n * spray);
+    rush = settle(rush, hit, .061);
+}
+
+void camera() {
+    float area = 0., lean = 0.;
+    for (int i = 0; i < uCount; ++i) {
+        vec4 w = uWindows[i];
+        float a = w.z * w.w * uWindowInfo[i].y;
+        area += a;
+        lean += (2. * w.x + w.z - 1.) * a * uWindowInfo[i].z;
+    }
+    focus = settle(focus, lean, .24);
+    cover = settle(cover, min(area, 1.), .24);
+    tilt = settle(tilt, cover, .37);
+    float opening = smoothstep(0., .53, since) * exp(-max(0., since - .5) / 2.3) * speed;
+    shutter = tension * speed * smoothstep(.19, .402, power);
+    centre = vec2(.574 + .016 * focus, .578 + .020 * tilt);
+    hole = .215 + .041 * opening;
+    bank = .362 - .042 * tilt + .048 * focus;
+    incline = .184 + .041 * tilt - .054 * shutter + .041 * opening;
+    strength = smoothstep(0., .63, power) * speed;
+    exposure = 1. - .47 * cover;
+}
+
+void main() {
+    int i = int(gl_LocalInvocationID.x);
+    stereo[i] = texelFetch(uGlide, ivec2(i, 0), 0).rg;
+    float sub = 0.;
+    vec3 flux = vec3(0.);
+    for (int k = i; k < 160; k += 48) {
+        int r = clamp(int(roundEven(uNowRow - (k < 76 ? 2. : 1.))), 0, 252);
+        vec2 m = texelFetch(uHistory, ivec2(k, r), 0).rg;
+        vec2 old = texelFetch(uHistory, ivec2(k, r + 3), 0).rg;
+        float change = max(0., max(m.x, m.y) - max(old.x, old.y));
+        flux[k < 32 ? 0 : k < 114 ? 1 : 2] += change * change;
+        if (k < 32) sub = max(sub, max(m.x, m.y));
+    }
+    force[i] = flux;
+    subs[i] = sub;
+    barrier();
+    if (i != 0) return;
+    if (uStep == 0) {
+        strike = -60;
+        impact = -100.lf;
+    }
+    float avg = 0., loud = 0., upper = 0., highs = 0.;
+    vec3 attack = vec3(0.);
+    for (int j = 0; j < 48; ++j) {
+        float a = dot(stereo[j], vec2(.5));
+        if (j >= 32) highs += a;
+        attack += force[j];
+        held[j] = settle(held[j], a, .19);
+        avg += a;
+        loud = max(loud, a);
+        if (j >= 13) upper = max(upper, a);
+        sub = max(sub, subs[j]);
+    }
+    bool playing = loud > .003 || sub > .0005;
+    spin = clamp(spin + uDt * (playing ? 1. / .28 : -1. / 1.7), 0., 1.);
+    speed = smoothstep(0., 1., spin);
+    elapsed += double(speed) / 60.lf;
+    driftTime += double(speed * (.38 + .62 * activity)) / 60.lf;
+    double rows = double(imageSize(record).y);
+    turn = float(mod(elapsed * 60.lf, rows));
+    treble = settle(treble, highs / 16., .13);
+    power = mix(avg / 48., power, exp(-uDt / .25));
+    rhythm(sqrt(attack));
+    if (uStep > 180 && tension > .69 && sub > .115 && elapsed - impact > 8.5lf) {
+        impact = elapsed;
+        pressure = 0.;
+    }
+    since = float(elapsed - impact);
+    bool building = sub < .024 && upper > .36;
+    pressure = mix(float(building), pressure, exp(-uDt / (building ? .86 : .36)));
+    tension = mix(pressure, tension, exp(-uDt / .18));
+    camera();
+    if (speed > 0.) {
+        int row = int(roundEven(turn)) % imageSize(record).y;
+        for (int j = 0; j < 48; ++j)
+            imageStore(record, ivec2(j, row), vec4(stereo[j], hit, exp(-since / .12)));
+    }
+}

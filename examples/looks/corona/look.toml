@@ -1,0 +1,18 @@
+hz = 120
+settle_s = 3
+glow = 0.103
+params.vag_blu_1 = "#6380ec"
+params.wall_luma = 0.08
+buffers.State = 131072
+buffers.Notes = 2304
+textures.bands = { size=[48,8], format="rg32f" }
+textures.notes = { size=[96,2], format="rg32f" }
+step = [{ comp="step.comp" }]
+draw = [
+  { comp="notes.comp" },
+  { frag="disk.frag" },
+  { vert="fiber.vert", frag="fiber.frag", mode="strip", blend="over", kind=3, vertices=4, instances=83760, indirect=3 },
+  { vert="fiber.vert", frag="fiber.frag", mode="strip", blend="over", kind=1, vertices=4, instances=14336, indirect=1 },
+  { vert="fiber.vert", frag="fiber.frag", mode="strip", blend="over", kind=0, vertices=34, instances=2048, indirect=0 },
+  { vert="fiber.vert", frag="fiber.frag", mode="strip", blend="over", kind=2, vertices=242, instances=84, indirect=2 },
+]

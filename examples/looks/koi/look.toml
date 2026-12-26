@@ -1,0 +1,26 @@
+hz = 60
+settle_s = 2.95
+still = "keep"
+glow = 0.159
+buffers.Pool = 16384
+textures.water = { size=[480,270] }
+textures.basin = { size=[480,270] }
+textures.last = { size=[960,540] }
+textures.embers = { size=[960,540] }
+textures.cells = { size=[960,540] }
+textures.sheet = { size=[1920,1080] }
+textures.floorZ = { size=[1920,1080], format="depth" }
+textures.airZ = { scale=1, format="depth" }
+step = [
+  { comp="step.comp" },
+  { frag="waves.frag", target=["basin"], swap=[["basin","water"]] },
+  { frag="waves.frag", kind=1, target=["basin"], swap=[["basin","water"]] },
+]
+draw = [
+  { vert="fish.vert", frag="fish.frag", mode="strip", blend="over", vertices=106, instances=558, indirect=0, target=["sheet","floorZ"], clear=true },
+  { vert="fish.vert", frag="fish.frag", mode="points", blend="over", kind=1, vertices=390, instances=3, indirect=1, target=["sheet","floorZ"] },
+  { frag="cells.frag", target=["cells","embers"], swap=[["last","embers"]] },
+  { frag="panel.frag" },
+  { vert="fish.vert", frag="fish.frag", mode="strip", blend="over", kind=2, vertices=290, instances=510, indirect=2, target=["stage","airZ"], clear=true },
+  { vert="fish.vert", frag="fish.frag", mode="points", blend="over", kind=3, vertices=22000, indirect=3, target=["stage","airZ"] },
+]

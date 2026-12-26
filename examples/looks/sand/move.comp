@@ -1,0 +1,176 @@
+#version 430
+#include "lab.glsl"
+layout(local_size_x=128) in;
+#include "signal.glsl"
+#define UPDATE
+#include "plate.glsl"
+layout(std430) buffer Scatter { vec4 randoms[]; };
+const vec2 size = vec2(3840,2160);
+const float tau = 6.28318530718;
+const vec2 stretch = vec2(1.14,.95);
+
+float node(vec4 mode, float angle, float ring) {
+    float lobe = cos(mode.y*angle + .21*mode.w + rotation.x);
+    float wave = cos(mode.z*angle + mode.w + ring*.51);
+    float w = mode.x;
+    float r = w * (.6+ring) + max(0.,ring-1.)*(360.-w)*.37;
+    float split = mix(.91,1.69,.5+.5*cos(mode.w));
+    float beats=cos(6.*angle-rotation.y+ring*.31);
+    float spokes=cos(8.*angle+rotation.w-.47*ring);
+    float harp=mix(beats,spokes,.5+.5*sin(rotation.z));
+    float t=mix(lobe,harp,rhythm*(.47+.42*cos(rotation.z)))*.83 + wave*.29;
+    float odd = mod(ring,2.);
+    float rose = r + (odd-.5) * w * (ring==0.? .73:split)*t;
+    float axis = angle+odd*tau*.125 + mode.w*.031 + .28*sin(rotation.y);
+    float square = (r*.84 + w*.092*wave)/max(abs(sin(axis)),abs(cos(axis)));
+    float fold = smoothstep(.49,1.,cos(mode.w*1.5+rotation.z));
+    float breathe=1.+rhythm*(.062*sin(rotation.x+ring*.7)-.05*cos(rotation.w));
+    return mix(rose,square,fold)*breathe;
+}
+
+vec2 mode(vec4 a, float grit, float t) {
+    float angle = a.x * tau + .15*pan;
+    float ring = a.y;
+    float r = mix(node(first,angle,ring),node(second,angle,ring),t);
+    r+=pulse*26.*cos(.96*ring+rotation.y);
+    float ripple = sin(angle*18. + .016*r);
+    float spread = 29.+20.*ripple+26.*cos(angle*6.)*cos(angle*6.);
+    r += grit*spread*(1.-.55*tension);
+    r += 7.*sin(angle*6.+ r*.009) + 3.*sin(31.*angle + r*.022);
+    r += 13.*bass*sin(.014*r) + 5.*treble*cos(29.*angle);
+    vec2 p = .5*size + r * vec2(cos(angle),sin(angle))*stretch;
+    for(int i=0; i<uCount; i++) {
+        vec4 box = uWindows[i]*size.xyxy;
+        vec2 q = p-box.xy-.5*box.zw;
+        vec2 d = abs(q)-.5*box.zw;
+        vec2 n = d.x>d.y ? vec2(sign(q.x),0.) : vec2(0.,sign(q.y));
+        float gap = max(d.x,d.y);
+        float edge = smoothstep(-136.,-42.,gap)*(1.-smoothstep(0.,116.,gap));
+        float push = max(0.,18.-gap*.9+12.*grit);
+        p += n*uWindowInfo[i].y*edge*push;
+    }
+    return p;
+}
+
+float capture(vec2 p, vec4 b) {
+    vec2 q = p-.5*size;
+    float angle = atan(q.y,q.x)/tau + .036*(b.w-.5);
+    return fract(angle+.375);
+}
+
+vec2 bank(int i, float seed, vec4 b, float grit, float t) {
+    vec4 r = uWindows[i]*size.xyxy;
+    bool vertical = fract(seed*2.)>.5;
+    bool far = seed>.5;
+    float span = vertical?r.w:r.z;
+    float u = fract(seed*4.);
+    float s = (far ? 1.-u : u)*(span+40.)-20.;
+    float turn = s-clamp(s,0.,span);
+    float bend = 1.-smoothstep(0.,76.,min(s,span-s));
+    s = clamp(s,0.,span);
+    vec2 n = vertical ? vec2(1,0) : vec2(0,-1);
+    if(far) n *= -1.;
+    vec2 p = r.xy + (vertical?vec2(far?0.:r.z,s):vec2(s,far?r.w:0.));
+    float room = dot(mix(p,size-p,step(vec2(0),n)),abs(n));
+    for(int j=0; j<uCount; ++j) {
+        if (i==j) continue;
+        vec4 other = uWindows[j]*size.xyxy;
+        vec2 q = other.xy+.5*other.zw-p;
+        float d = dot(q,n) - .5*dot(other.zw,abs(n));
+        if(d>=0. && dot(abs(q)-.5*other.zw,abs(n.yx)) < 0.) room=min(room,d);
+    }
+    float x = dot(p,abs(n.yx));
+    float phase = tau*x/442. + .84*sin(x/137.+rotation.z) + .72*bass + 1.35*pan;
+    phase += mix(sin(.008*x+first.w)*1.5,sin(.008*x+second.w)*1.5,t);
+    float signWave=(far!=vertical ? 1.:-1.);
+    float distance=abs(s-span*.5+pan*200.)-float(kickAge)*61.;
+    float swell=exp2(-distance*distance*.000044)*rhythm;
+    float crest = .5+.5*cos(phase+.55*sin(phase)+rotation.w*signWave);
+    float h = 10.+crest*(51.+36.*drive)*(.71+.29*sin(.83*phase+rotation.y));
+    if(b.y<.36) h=8.+9.*sin(phase*1.4+.5-rotation.x);
+    h+=swell*(27.+15.*crest);
+    h += grit*(12.+12.*crest)+5.*cos(x*.032+treble*2.);
+    if(room<38.) {
+        if(room>24.) p-=abs(n.yx)*.87*(fract(x/pitch+.5)-.5)*pitch;
+        h = room*.5+grit*12.;
+    } else h *= min(1., room/95.);
+    h = mix(h,min(22.,room*.54)+grit*13.,bend);
+    float arc = turn*tau/160.;
+    vec2 normal = n*cos(arc) + abs(n.yx)*sin(arc);
+    return p+normal*max(2.,h);
+}
+
+vec2 confine(vec2 p) {
+    for(int j=0;j<channels;j++) {
+        vec4 slit=slits[j];
+        bool vertical=slit.w>0.;
+        float halfGap=abs(slit.w);
+        vec2 a=vertical?p:p.yx;
+        if(abs(a.x-slit.x)>halfGap+11. || a.y<slit.y || a.y>slit.z) continue;
+        float strength=(1.-smoothstep(13.,21.,halfGap))*(1.-smoothstep(halfGap+4.,halfGap+11.,abs(a.x-slit.x)));
+        float origin=(vertical?1080.:1920.)+.31*pitch*sin(rotation.w);
+        float phase=fract((a.y-origin)/pitch+.5)-.5;
+        a.y-=strength*(pitch-12.)*phase*(1.-smoothstep(.495,.5,abs(phase)));
+        p=vertical?a:a.yx;
+    }
+    return p;
+}
+
+void main() {
+    uint id = gl_GlobalInvocationID.x;
+    if(id >= g.length() || (rest>=72 && quiet>=72)) return;
+    vec4 a = randoms[id*2u], b = randoms[id*2u+1u];
+    float grit = (a.z+a.w+b.x-1.5)*(.43+.7*pow(b.w,4.)+3.*pow(b.w,19.));
+    float t = smoothstep(0.,1.,crossing);
+    int slot = id<72000u ? int(id)/24000 : 3+(int(id)-72000)/6400;
+    int i = slot<16 ? slots[slot] : -1;
+    bool clamped = i>=0;
+    vec3 p=vec3(0.), v=vec3(0.);
+    float seed=a.x;
+    if(uStep!=0) {
+        p = vec3(g[id].facet.zw,g[id].pos.z);
+        v = g[id].vel.xyz;
+        if(clamped) seed = g[id].vel.w>0. ? g[id].vel.w-1. : capture(p.xy,b);
+        if(!clamped && g[id].vel.w>0.) {
+            vec2 q = (p.xy-.5*size)/stretch;
+            a.x = fract((atan(q.y,q.x)-.15*pan)/tau + (b.x-.5)*.036);
+            float w = mix(first.x,second.x,t);
+            float ring = clamp(floor(length(q)/mix(w,360.,.43)),0.,4.);
+            a.y = ring;
+            randoms[id*2u] = a;
+            v.xy += (vec2(b.y,a.w)-.5)*480.;
+            v.z = 185.*b.z;
+        }
+    }
+    vec2 target = clamped ? bank(i,seed,b,grit,t) : mode(a,grit,t);
+    if(uStep==0) p.xy = target;
+    float driveSpeed = mix(12.,23.,drive);
+    float omega = (clamped ? mix(9.,34.,uWindowInfo[i].y):driveSpeed)*(.83+.35*b.y);
+    float lift = max(0.,(strike-.28)*1.39);
+    if(lift>0. && p.z == 0. && v.z==0.) {
+        float phase=dot(p.xy,vec2(.0061,.0042))+rotation.w*2.;
+        float impact=.5+.5*cos(phase+1.1*sin(phase*.55+rotation.y));
+        float share=lift*lift*mix(1.,.12+.73*impact,rhythm);
+        if(strike>=.99 || fract(a.x*1423.+b.x+rotation.z)<share) {
+            float force=lift*mix(1.,.62+.36*impact,rhythm);
+            if(clamped) force*=.77;
+            v.z=(178.+753.*force)*(.53+.78*b.x);
+            v.xy+=force*662.*(vec2(a.z,b.y)-.5);
+        }
+    }
+    v.z -= 2880.*uDt;
+    p.z += v.z*uDt;
+    if(p.z<0.) {
+        p.z=0.;
+        v.z = v.z < -245. ? -.17*v.z : 0.;
+    }
+    vec2 delta = target-p.xy;
+    vec2 dv = (delta*omega-1.64*v.xy)*omega;
+    v.xy += dv*uDt*mix(1.,.08,smoothstep(0.,24.,p.z));
+    if(length(delta)<.48 && length(v.xy)<8.) v.xy=vec2(0.);
+    p.xy += v.xy*uDt;
+    float radius = .91+1.39*b.z*b.z+.52*b.x;
+    float albedo = .48+1.35*a.w*a.w;
+    vec2 raised=p.xy+(p.xy-.5*size)*(.00098*p.z)+vec2(0.,.5076*p.z);
+    g[id] = Grain(vec4(confine(raised),p.z,radius),vec4(v,clamped ? seed+1. : 0.),vec4(albedo,b.y,p.xy));
+}

@@ -1,0 +1,8 @@
+hz = 120
+settle_s = 2.3
+still = "keep"
+glow = 0
+buffers.Flight = 768
+textures.trail = { size=[1,256], format="rgba32f", repeat_y=true }
+step = [{ comp="step.comp" }]
+draw = [{ frag="print.frag" }]

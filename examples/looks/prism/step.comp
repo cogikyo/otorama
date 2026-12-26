@@ -1,0 +1,225 @@
+#version 430
+#include "lab.glsl"
+#define UPDATE
+#include "state.glsl"
+layout(local_size_x = 64) in;
+layout(rgba32f) writeonly uniform image2D packet;
+shared vec2 energy[64];
+shared float bands[48];
+shared vec2 harmonics[192];
+
+vec2 size() { return uSize * (2160. / uSize.y); }
+
+void guides(int first, vec4 rect, float alpha) {
+    vec2 end = rect.xy + rect.zw;
+    float near = smoothstep(.4, .85, rect.w / 2160.) *
+                 (1. - smoothstep(138., 310., max(rect.x, 2160. - end.y))) * alpha;
+    vec4 track = vec4(rect.x, end.y, end.x + 10., .5 * (end.y + rect.y));
+    float toSeam = 0., toSide = 0.;
+    for (int i = 0; i < uCount; i++) {
+        if (i == first) continue;
+        vec4 w = uWindows[i] * size().xyxy;
+        float distance = w.x - end.x;
+        if (distance < 0. || distance > 96.) continue;
+        float fit = uWindowInfo[i].y * (1. - smoothstep(36., 96., distance));
+        if (fit > toSeam) {
+            track.z = end.x + .5 * distance;
+            toSeam = fit;
+        }
+        for (int j = 0; j < uCount; j++) {
+            vec4 below = uWindows[j] * size().xyxy;
+            float gap = w.y - below.y - below.w;
+            if (gap < 0. || gap > 86. || abs(below.x - w.x) > 64.) continue;
+            float turn = fit * uWindowInfo[j].y * (1. - smoothstep(24., 86., gap));
+            if (turn > toSide) {
+                track.w = w.y - .5 * gap;
+                toSide = turn;
+            }
+        }
+    }
+    float rate = uStep == 0 ? 1. : .48;
+    route = mix(route, track, rate);
+    tiled = mix(tiled, near, rate);
+    fork = mix(fork, toSeam, rate);
+    split = mix(split, toSide, rate);
+    uInstances[0] = tiled < .001 ? 0u : split > .001 ? 288u : fork > .001 ? 192u : 96u;
+}
+
+void desktop(float last) {
+    vec4 target = vec4(size().x * .383, 1090., 229., 1430.);
+    float targetTilt = -.405 + .111 * cos(phase * .43) + .094 * tension;
+    float score = 0.;
+    int first = -1;
+    for (int i = 0; i < uCount; i++) {
+        int j = i;
+        while (j > 0 && uWindows[traversal[j - 1]].x > uWindows[i].x) {
+            traversal[j] = traversal[j - 1];
+            j--;
+        }
+        traversal[j] = i;
+        vec4 box = uWindows[i] * size().xyxy;
+        float incidence = beamY + .19 * (box.x - 440.);
+        float contact = min(incidence - box.y, box.y + box.w - incidence);
+        float scoreHere = (1. - .78 * uWindows[i].x) * uWindowInfo[i].y * smoothstep(-90., 80., contact);
+        if (uWindowInfo[i].x == leadID) scoreHere *= 1.05;
+        if (scoreHere > score) {
+            first = i;
+            score = scoreHere;
+        }
+    }
+    float alpha = 0.;
+    vec4 rect = vec4(lens.xy - lens.zw, 2. * lens.zw);
+    if (first >= 0) {
+        rect = uWindows[first] * size().xyxy;
+        leadID = uWindowInfo[first].x;
+        alpha = min(uWindowInfo[first].y, score / (1. - .78 * uWindows[first].x));
+        target = mix(target, vec4(rect.xy + .5 * rect.zw, .5 * rect.zw), alpha);
+        targetTilt *= 1. - alpha;
+    }
+    if (uStep == 0) lens = target;
+    shutter = smoothstep(0., 1., abs(spread - last) * 30. + abs(target.y - lens.y) * .009);
+    float rate = uStep == 0
+                     ? 1.
+                     : mix(.19, .61, alpha * (1. - smoothstep(130., 470., length(target.xy - lens.xy))));
+    lens = mix(lens, target, rate);
+    tilt = mix(tilt, targetTilt, rate);
+    desk = mix(desk, alpha, rate);
+    guides(first, rect, alpha);
+}
+
+int back(int age) { return (uStep + 150 - age) % 150; }
+
+float listen(vec3 g, float change) {
+    vec2 sum = vec2(0.);
+    float loudest = 0., best = 0.;
+    int pitch = 0, dominant = 0;
+    for (int i = 0; i < 192; i++) {
+        vec2 h = harmonics[i];
+        sum += h * h;
+        if (h.x > loudest) {
+            loudest = h.x;
+            dominant = i;
+        }
+        float flux = max(0., h.x - h.y * .86);
+        if (flux > best) {
+            best = flux;
+            pitch = i;
+        }
+    }
+    vec2 power = sqrt(sum);
+    float overload = smoothstep(.52, 1.24, power.x);
+    loud = mix(loud, overload, uStep == 0 ? 1. : .034);
+    pressure = smoothstep(.05, .78, loud);
+    float crest = sum.x / (loudest * loudest + .000001);
+    float clear = (1. - smoothstep(7., 15., crest)) * (1. - smoothstep(.072, .164, g.z));
+    if (crest < 5. && g.x + g.y + g.z < .36) clear = 1.;
+    clear *= smoothstep(.0007, .003, loudest);
+    solo = mix(solo, clear, uStep == 0 ? 1. : .19);
+    float strength = best / (loudest + .001);
+    noteAge += uDt;
+    float wave = smoothstep(.028, .18, change);
+    if (prominence == 0. && solo > .2) {
+        key = (float(dominant) + .5) / 192.;
+        prominence = 1.;
+    }
+    if (strength > .44 && noteAge > .086 && solo > .25) {
+        key = (float(pitch) + .5) / 192.;
+        prominence = max(.55, strength);
+        noteAge = 0.;
+        wave = max(wave, .42 * strength);
+    }
+    float kick = smoothstep(.16, .64, power.x - power.y);
+    float impulse = mix(wave, kick, pressure);
+    hit *= .76;
+    if (impulse > .05 && (cool == 0. || cool > .16)) {
+        hit = max(hit, .34 + .66 * impulse);
+        if (cool == 0.) cool = .208;
+    }
+    return hit;
+}
+
+void advance() {
+    vec2 rms = vec2(0.);
+    for (int i = 0; i < 64; i++)
+        rms += energy[i];
+    stereo[uStep % 64] = rms.x / (.008192 + 2. * rms.y);
+    int delay = max(0, int(round((uAhead - .043) * 60.)));
+    float width = stereo[(uStep + 64 - delay) % 64];
+    float level = 0., top = 0.;
+    vec3 g = vec3(0.);
+    for (int i = 0; i < 48; i++) {
+        g[min(i / 15, 2)] += bands[i];
+        level += bands[i] / 48.;
+        top = max(top, bands[i]);
+    }
+    g /= vec3(15., 15., 18.);
+    vec4 target = vec4(g, width);
+    if (uStep == 0) {
+        fast = slow = level;
+        body = target;
+        spread = .42;
+        for (int j = 0; j < 150; j++)
+            paths[j] = vec4(0., 0., level, g.x);
+    }
+    silent = top < .002 ? (uStep == 0 ? 2. : silent + uDt) : 0.;
+    activeGain = 1. - smoothstep(1.15, 1.98, silent);
+    fast = mix(fast, level, .048);
+    slow = mix(slow, level, release > 0. ? .009 : .005);
+    float rise = smoothstep(.024, .093, fast - slow);
+    vec4 past = paths[back(6)];
+    float change = level - past.z + .47 * (g.x - past.w);
+    cool = max(0., cool - uDt);
+    release = max(0., release - uDt);
+    if (release == 0. && g.x > .404 && level > slow + .059 &&
+        (g.x > body.x + .115 || (level > .49 && change > .075 && tension > .2)))
+        release = 2.1;
+    float pull = release == 0. ? rise : release > 1.94 ? tension : 0.;
+    tension = mix(tension, pull, release == 0. ? .044 : .245);
+    lift = mix(lift, float(release < 1.98 && release > 1.55), .103);
+    vec4 error = body - target;
+    vec4 drive = speed + 8. * error;
+    float decay = exp(-8. * uDt);
+    speed = (speed - 8. * uDt * drive) * decay;
+    body = target + (error + drive * uDt) * decay;
+    angleSum += double(dot(g, vec3(.37, 2.44, 1.2))) / 60.;
+    phase = float(angleSum);
+    float head = listen(g, change);
+    paths[back(0)] = vec4(head, g.z, level, g.x);
+    spectrum[back(0)] = vec4(pressure, solo, key, prominence);
+    beamY = 1230. + 145. * sin(.83 * phase) + 280. * (body.y - .4);
+    float last = spread;
+    spread =
+        (.42 + .59 * smoothstep(.15, .76, body.x + .52 * body.z)) * (1. - .96 * tension) + .22 * lift;
+    wide = sqrt(max(0., body.w));
+    fill = 1. - smoothstep(.34, .65, body.y);
+    desktop(last);
+    int offset = uLead >= .14 ? 2 : 0;
+    strike = paths[back(min(149, offset + int(round(max(0., lens.x - lens.z) / 94.))))].x;
+    exitPulse = paths[back(min(149, offset + int(round(max(0., lens.x + lens.z) / 94.))))].x;
+}
+
+void main() {
+    int i = int(gl_LocalInvocationID.x);
+    vec2 v = vec2(0.);
+    for (int k = i; k < 4096; k += 64) {
+        vec2 s = texelFetch(uWave, ivec2(k, 0), 0).rg;
+        v += vec2((s.x - s.y) * (s.x - s.y), dot(s, s));
+    }
+    energy[i] = v;
+    if (i < 48) bands[i] = dot(texelFetch(uGlide, ivec2(i, 0), 0).rg, vec2(.5));
+    for (int j = i; j < 192; j += 64) {
+        float row = max(0., uNowRow - (j < 78 ? 2. : .5));
+        vec2 coord = vec2((float(j) + .5) / 192., (row + .5) / 256.);
+        vec2 raw = textureLod(uHistory, coord, 0.).rg;
+        vec2 old = textureLod(uHistory, coord + vec2(0., 4. / 256.), 0.).rg;
+        harmonics[j] = vec2(raw.x + raw.y, old.x + old.y) * .5;
+    }
+    barrier();
+    if (i == 0) advance();
+    memoryBarrierBuffer();
+    barrier();
+    for (int j = i; j < 150; j += 64) {
+        imageStore(packet, ivec2(j, 0), paths[back(j)]);
+        imageStore(packet, ivec2(j, 1), spectrum[back(j)]);
+    }
+}

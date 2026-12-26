@@ -1,0 +1,7 @@
+#version 430
+#include "lab.glsl"
+layout(local_size_x = 1) in;
+void main() {
+    uInstances[0] = 0u;
+    uInstances[1] = 0u;
+}

@@ -1,0 +1,32 @@
+#version 430
+#include "lab.glsl"
+#include "plate.glsl"
+#define UPDATE
+#include "air.glsl"
+layout(local_size_x=128) in;
+layout(std430) buffer Bed { uvec2 deposits[]; };
+
+void deposit(vec2 p, float weight, int channel) {
+    vec2 grid=p*.25-.5;
+    if(any(lessThan(grid,vec2(0.))) || any(greaterThanEqual(grid,vec2(959.,539.)))) return;
+    ivec2 cell=ivec2(grid);
+    int i=cell.y*960+cell.x;
+    vec2 f=fract(grid);
+    vec4 w=vec4(1.-f.x,f.x,1.-f.x,f.x)*vec4(1.-f.y,1.-f.y,f.y,f.y);
+    uvec4 inc=uvec4(w*weight+.5);
+    atomicAdd(deposits[i][channel],inc.x);
+    atomicAdd(deposits[i+1][channel],inc.y);
+    atomicAdd(deposits[i+960][channel],inc.z);
+    atomicAdd(deposits[i+961][channel],inc.w);
+}
+
+void main() {
+    uint id=gl_GlobalInvocationID.x;
+    if(id>=g.length()) return;
+    vec4 p=g[id].pos;
+    float mass=p.w*p.w*2048.;
+    if(p.z>0.) atomicAdd(levels[band(p.z)],1u);
+    if(p.z<12.) deposit(p.xy,mass*(1.-smoothstep(0.,12.,p.z)),0);
+    vec2 base=mix(p.xy,g[id].facet.zw,smoothstep(0.,12.,p.z));
+    deposit(base+vec2(.763,-.646)*(2.2+1.64*p.z),mass/(1.+.06*p.z),1);
+}

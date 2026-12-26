@@ -1,0 +1,280 @@
+#version 430
+#include "lab.glsl"
+#include "paper.glsl"
+#include "trace.glsl"
+
+layout(local_size_x=192) in;
+struct Brush {
+    vec2 pos;
+    float heading;
+    float curve;
+    float length;
+    float load;
+    float width;
+    float left;
+    float pause;
+    vec4 ink;
+    vec4 last;
+    vec4 trail;
+};
+struct Pane {
+    float id;
+    float still;
+    vec4 rect;
+};
+layout(std430) buffer State {
+    float average, rise, build, pauseAge, impulseAge;
+    float pending, waiting, handed;
+    float editionID;
+    float sheetAge;
+    float jointStart;
+    float opening;
+    vec2 focus;
+    vec2 family;
+    vec2 edgeIDs;
+    vec4 channel;
+    Brush brushes[5];
+    Stamp fall[5];
+    vec4 spine[160];
+    int points;
+    Pane panel[16];
+    Stamp leak[12];
+    int leakIndex;
+};
+bool strike,red,wake;
+float impact;
+int used=0;
+const vec3 blue=vec3(0.,1.32,0.);
+const vec3 white=vec3(1.92,0.,0.);
+const vec3 vermilion=vec3(0.,0.,2.1);
+const float pi=3.14159265;
+const vec2 page=vec2(3840.,2160.);
+
+vec2 axis(float a){return vec2(cos(a),sin(a));}
+vec2 across(vec2 d){return vec2(-d.y,d.x);}
+float angleOf(vec2 d){return atan(d.y,d.x);}
+float wrap(float a){return mod(a+pi,2.*pi)-pi;}
+
+#include "hear.glsl"
+
+void put(Stamp s){
+    if(used>=48) return;
+    int k=used++*5;
+    pen[k]=s.point;
+    pen[k+1]=s.motion;
+    pen[k+2]=s.tone;
+    pen[k+3]=s.last;
+    pen[k+4]=s.trail;
+}
+
+void mark(inout Brush b, float skip, float phase){
+    vec4 p=vec4(b.pos,b.width,b.heading);
+    vec4 motion=vec4(b.length,water,clamp(skip,0.,1.12),0.);
+    b.trail.y=phase;
+    put(Stamp(p,motion,b.ink,b.last,b.trail));
+    b.last=p;
+    b.trail=motion;
+}
+void splash(int j,Brush b){
+    if(!strike || b.width<6.) return;
+    float offset=handed*(b.width*.88+16.);
+    vec2 p=b.pos+offset*across(axis(b.heading));
+    fall[j]=Stamp(vec4(p,impact,b.heading),vec4(0.,float(uStep%30000*5+j),0.,0.),vec4(b.ink.rgb,-1.),vec4(0.),vec4(0.));
+}
+
+Brush load(vec2 pos,float dir,vec3 ink,int style){
+    return Brush(pos,dir,0.,0.,0.,0.,0.,0.,vec4(ink,float(style)),vec4(0.),vec4(0.));
+}
+
+float toEdge(vec2 p,vec2 dir){
+    vec2 wall=mix(vec2(225.),page-225.,step(0.,dir));
+    vec2 dist=abs(wall-p)/max(abs(dir),vec2(.00001));
+    return min(dist.x,dist.y);
+}
+
+Brush begin(){
+    if(count<.5){
+        float direction=1.32*registerNow+1.13*balance+.9*pan+.6*high-.53;
+        opening=1.-smoothstep(.13,.85,hold);
+        float pitchClass=(note+.5)*(log(600.)/(192.*log(2.)))+log(30./440.)/log(2.);
+        float bearing=wrap(2.*pi*pitchClass+1.74*balance+1.12*high);
+        angle=wrap(direction+opening*wrap(bearing-direction));
+        family=axis(angle);
+        focus=page*vec2(.53+.13*pan+.11*registerNow,.47+.10*balance+.075*pan);
+        float bias=handed*(.18+.26*press);
+        vec2 src=focus-family*toEdge(focus,-family);
+        center=focus;
+        radius=530.+315.*abs(registerNow)+180.*water;
+        origin=angle-2.23;
+        count=1.;
+        vec3 ink=mix(blue,vec3(1.48,.058,0.),opening*smoothstep(.18,.52,high+.24*pan));
+        int brush=int(opening*floor((note-44.)*.28));
+        return load(src,angle-bias,ink,brush);
+    }
+    float reg=(note-84.)/38.;
+    bool back=mod(count,2.)<1.;
+    float k=back ? .84+.14*reg : .13-.11*pan;
+    jointStart=clamp(k*float(points),0.,max(0.,float(points-1)));
+    vec4 anchor=spine[int(jointStart)];
+    vec2 side=across(axis(anchor.z));
+    vec2 src=anchor.xy+side*(reg*122.+pan*90.+handed*52.);
+    float dir=anchor.z+(back ? pi : 0.)+clamp(turn*.18,-.18,.18);
+    int n=int(count);
+    count++;
+    return load(src,dir,n%3==0 ? blue : white,(n%11+11*(n/11%4)));
+}
+
+void music(){
+    Brush b=brushes[0];
+    b.pause=max(0.,b.pause-uDt);
+    if(b.ink.x+b.ink.y==0. && b.pause==0. && age>.09 && glide>95.) b=begin();
+    if(b.ink.x+b.ink.y==0.){
+        brushes[0]=b;
+        return;
+    }
+    bool lead=count<1.5;
+    float span=lead ? 4640. : 3100.+730.*balance+550.*press-1120.*min(1.,jumps*13.);
+    if(b.load==0. && b.length>(lead ? 2720. : 1280.) && (build<-.24 || force<.46 || abs(change)>10. || b.length>span)){
+        b.load=.01;
+        liftCount++;
+    }
+    float speed=glide*(lead ? .89 : .68);
+    b.left+=speed*uDt;
+    splash(0,b);
+    for(int i=0;i<5 && b.left>=9.;i++){
+        float v=b.length/span;
+        float strength=smoothstep(0.,490.,b.length);
+        float tail=1.-smoothstep(.01,1.,b.load);
+        vec2 dir=axis(b.heading);
+        vec2 ahead=(b.pos+dir*480.-page*.5)/vec2(1770.,952.);
+        float avoid=smoothstep(.68,1.04,length(ahead));
+        float inward=wrap(angleOf(focus-b.pos)-b.heading);
+        float steering=turn*.00112+.00039*clamp(inward,-1.,1.);
+        if(lead) steering=mix(.0012*inward+turn*.00031,steering,smoothstep(.13,.52+.17*opening,v));
+        else {
+            float signum=mod(count,2.)<1. ? 1. : -1.;
+            float at=jointStart+signum*(b.length+110.)/36.;
+            if(at>0. && at<float(points)){
+                vec4 partner=spine[int(at)];
+                float dir=partner.z+(signum<0. ? pi : 0.);
+                float k=clamp(wrap(dir-b.heading)*.006,-.0026,.0026);
+                steering=mix(steering,k,.93*(1.-smoothstep(370.,1460.,b.length)));
+            }
+        }
+        float steerIn=abs(inward)>2.64 && abs(b.curve)>.00031 ? sign(b.curve) : sign(inward);
+        steering=mix(steering,steerIn*.00292,avoid);
+        b.curve=mix(b.curve,steering,.076);
+        b.heading=wrap(b.heading+9.*b.curve);
+        b.pos+=9.*axis(b.heading);
+        float size=lead ? 332. : (mod(count,3.)==0. ? 57. : mod(count,2.)<1. ? 183. : 206.);
+        float pressure=(.27+press*1.09)*(.71+.29*cos(.0033*b.length+turn));
+        if(lead) pressure*=1.-.34*opening*(1.-smoothstep(.09,.39,hold))*(1.-strength);
+        b.width=size*pressure*(.15+.85*strength)*tail;
+        float skip=.12+.71*high+.35*v+.32*b.load-.29*build;
+        mark(b,skip,min(1.,v));
+        if(lead && points<160 && b.length>=float(points)*36.){
+            spine[points++]=vec4(b.pos,b.heading,b.width);
+        }
+        arc=min(1.,arc+.00135);
+        b.length+=9.;
+        distanceDrawn+=9.;
+        coverage+=9.*b.width;
+        b.left-=9.;
+        if(b.load>0.) b.load+=.014;
+        if(b.load>=1. || b.pos.x<0. || b.pos.x>page.x || b.pos.y<0. || b.pos.y>page.y){
+            b=load(vec2(0.),0.,vec3(0.),-1);
+            b.pause=.10+.23*(1.-press);
+            break;
+        }
+    }
+    brushes[0]=b;
+}
+
+void accent(){
+    Brush b=brushes[1];
+    if(red){
+        vec4 target=spine[clamp(int(float(points)*(.65+.20*registerNow)),0,159)];
+        float dir=clamp(.69*angle+.39*registerNow+.19*pan-.15,-.74,.74);
+        vec2 along=axis(dir);
+        vec2 pos=target.xy-along*825.+vec2(0.,282.+press*83.);
+        pos=clamp(pos,vec2(185.)-min(vec2(0.),along*1850.),page-185.-max(vec2(0.),along*1850.));
+        b=load(pos,dir,vermilion,4);
+    }
+    if(b.ink.z==0.) return;
+    b.left+=glide*uDt*1.38;
+    splash(1,b);
+    for(int i=0;i<7 && b.left>=9.;i++){
+        float v=b.length/1850.;
+        b.curve=mix(b.curve,.00056*sin(5.9*v-1.3)+turn*.00023+
+            smoothstep(.59,.88,v)*(.00144-.00059*turn),.081);
+        b.heading+=b.curve*9.;
+        b.pos+=axis(b.heading)*9.;
+        b.width=(16.+120.*sin(pi*v)*(.57+.75*v))*(.32+press)*smoothstep(0.,.094,1.-v);
+        mark(b,.21+.46*high+.28*v+.21*smoothstep(.58,.85,v),v);
+        b.length+=9.;
+        b.left-=9.;
+        if(b.length>1850.){
+            b.ink=vec4(0.);
+            break;
+        }
+    }
+    brushes[1]=b;
+}
+
+#include "edges.glsl"
+
+bool leaf(){
+    if(glide>8.) sheetAge+=uDt;
+    bool complete=sheetAge>27. && (coverage>3200000. || sheetAge>46.);
+    bool breath=(brushes[0].pause>0. || covered>.48 && strike || change!=0. && build<-.14);
+    bool resume=wake && sheetAge>6.;
+    if(turnPage==0. && (resume || editionID!=edition || (complete && breath && glide>8. && scarlet>6.))){
+        turnPage=.0001;
+        editionID=edition;
+    }
+    if(turnPage<=0.) return false;
+    turnPage+=uDt*.72;
+    if(turnPage<1.) return true;
+    for(int i=0;i<5;i++){
+        brushes[i]=load(vec2(0.),0.,vec3(0.),0);
+        fall[i].tone=vec4(0.);
+    }
+    for(int i=0;i<12;i++) leak[i].tone=vec4(0.);
+    points=0;
+    edgeIDs=vec2(0.);
+    channel=vec4(0.);
+    turnPage=arc=count=distanceDrawn=coverage=sheetAge=0.;
+    pages++;
+    return false;
+}
+
+void main(){
+    int i=int(gl_LocalInvocationID.x);
+    measure(i);
+    barrier();
+    if(i!=0) return;
+    hear();
+    covered=0.;
+    for(int j=0;j<uCount;j++) covered+=uWindows[j].z*uWindows[j].w*uWindowInfo[j].y;
+    if(leaf()){
+        uInstances[0]=0u;
+        return;
+    }
+    tape();
+    if(glide>8.){
+        if(covered>.31){
+            stroke(2);
+            stroke(3);
+        }
+        joint();
+        if(covered<.48) music();
+        if(covered<.48 || brushes[1].ink.z>0.) accent();
+    }
+    for(int j=0;j<5;j++){
+        if(fall[j].tone.w<0. && fall[j].motion.x<.22){
+            put(fall[j]);
+            fall[j].motion.x+=uDt;
+        }
+    }
+    uInstances[0]=uint(used*80);
+}

@@ -1,0 +1,183 @@
+#version 430
+#include "light.glsl"
+#define WRITE_STATE
+#include "state.glsl"
+
+layout(local_size_x=64) in;
+layout(rgba32f) writeonly uniform image2D trail;
+shared vec4 power[64];
+shared vec2 stereo[48];
+
+void measure(int lane) {
+    vec4 sum = vec4(0.);
+    for (int i = lane; i < 192; i += 64) {
+        int row = min(254, int(uNowRow));
+        vec2 a = texelFetch(uHistory, ivec2(i,row), 0).rg;
+        vec2 b = texelFetch(uHistory, ivec2(i,row+1), 0).rg;
+        vec2 v = a + (b-a)*(uNowRow-float(row));
+        if (i < 50) sum.x += dot(v,v);
+        if (i >= 125) sum.y += dot(v,v);
+        if (i >= 50 && i < 125) sum.zw += v*v;
+    }
+    power[lane] = sum;
+    if (lane < 48) stereo[lane] = texelFetch(uGlide,ivec2(lane,0),0).rg;
+}
+
+float follow(float value, float target, float tau) {
+    return value + (target-value)*(1.-exp(-uDt/tau));
+}
+
+#include "inks.glsl"
+
+vec3 proportion(vec3 bands) {
+    return bands/(.2+dot(bands,vec3(1.)));
+}
+
+int nextPrint(vec3 change) {
+    float scores[5];
+    scores[silkStock] = .5 + change.y;
+    scores[cardStock] = .33 + 5.*change.z;
+    scores[sunStock] = .18 + 4.*change.x + .6*sustained.z;
+    scores[etchedStock] = .32 + 2.*change.y - 1.2*change.x;
+    scores[woodStock] = .02 + 5.*change.x + max(0.,.14-sustained.z);
+    int next = silkStock;
+    float best = -10.;
+    for (int i=0; i<5; ++i) {
+        if (i==stock) continue;
+        float score = scores[i] - (i==previous ? .64 : i==older ? .2 : 0.);
+        if (score>best) {
+            best = score;
+            next = i;
+        }
+    }
+    return next;
+}
+
+void turnTo(int next, int gentle) {
+    older = previous;
+    previous = stock;
+    stock = next;
+    wipe = gentle;
+    age = evidence = surplus = registration = 0.;
+    baseline = sustained;
+}
+
+void changes(vec3 bands) {
+    fast = mix(fast,bands,1.-exp(-uDt/.18));
+    sustained = mix(sustained,bands,1.-exp(-uDt/.53));
+    baseline = mix(baseline,bands,1.-exp(-uDt/3.2));
+    vec3 delta = proportion(fast)-proportion(baseline);
+    vec3 shift = proportion(sustained)-proportion(baseline);
+    float movement = dot(delta*vec3(.63,.26,2.9),shift);
+    variation = follow(variation,clamp(movement,0.,.04),3.3);
+    float level = length(sustained);
+    float support = sustained.x+2.*sustained.z;
+    float gain = (level-length(baseline))/(.16+length(baseline));
+    float present = length(bands);
+    bool strong = level>.51 && support>.22 && present>.1;
+    bool crossing = movement>max(2.9*variation,.00335) &&
+                    (gain>.038 || (movement>.009 && gain>-.17));
+    evidence = clamp(evidence+(strong && crossing && age>4.75 ? uDt : -2.*uDt),0.,.12);
+    float mass = smoothstep(.25,.69,level)*smoothstep(.11,.44,support);
+    vigor = follow(vigor,mass,press.w<.012 ? .14 : .37);
+    if (evidence>=.115) turnTo(nextPrint(delta),0);
+    bool delicate = stock==etchedStock;
+    bool shiftRegister = delicate ? (wipe==1 || previous<0) && vigor>.72 : vigor<.09;
+    registration = clamp(registration+(shiftRegister && present>.025 ? uDt : -2.*uDt),0.,3.);
+    if (registration>(delicate ? .79 : 2.13) && (age>5. || previous<0)) {
+        int arrival = sustained.x>2.*sustained.y ? woodStock :
+                      sustained.z>.48*sustained.y ? cardStock : silkStock;
+        turnTo(delicate ? arrival : etchedStock,1);
+    }
+}
+
+void desktop() {
+    float area = 0., top = 0.;
+    for (int i=0; i<uCount; ++i) {
+        vec4 w = uWindows[i];
+        float a = uWindowInfo[i].y;
+        area += w.z*w.w*a;
+        if (a>.5) top = max(top,w.y+w.w);
+    }
+    float dt = uStep==0 ? 1. : 1.-exp(-uDt/.23);
+    paper.y = mix(paper.y,min(1.,area),dt);
+    occupied = smoothstep(.16,.84,paper.y);
+    float gap = clamp((1.-top)*2160.,0.,112.);
+    clearance = mix(clearance,gap,dt);
+    rail = follow(rail,occupied*smoothstep(36.,72.,clearance),.16);
+    if (uStep==0) rail = occupied*smoothstep(36.,72.,clearance);
+}
+
+void main() {
+    int lane = int(gl_LocalInvocationID.x);
+    measure(lane);
+    barrier();
+    if (lane < 16) {
+        int k = lane*2+7;
+        vec2 pair = max(stereo[k],stereo[k+1]);
+        vec2 neighbors = .5*(stereo[k-1]+stereo[k+2]);
+        vec2 peak = .5*pair+1.22*max(vec2(0.),pair-neighbors);
+        flutes[lane] = mix(flutes[lane],smoothstep(vec2(.12),vec2(.71),peak),1.-exp(-uDt/.068));
+    }
+    if (lane != 0) return;
+    vec4 raw = vec4(0.);
+    vec3 levels = vec3(0.);
+    for (int i=0; i<64; ++i) {
+        raw += power[i];
+        if (i<48) levels[i<11 ? 0 : i<31 ? 1 : 2] += dot(stereo[i],vec2(.5));
+    }
+    raw = sqrt(raw);
+    float bass = levels.x/11.;
+    float mid = levels.y/20.;
+    float top = levels.z/17.;
+    vec3 bands = vec3(raw.x,length(raw.zw),raw.y);
+    float level = length(bands);
+    float impulse = level+2.*raw.y;
+    previousFlight = flight;
+    previousPaper = vec4(paper,press.y);
+    desktop();
+    develop();
+    if (uStep == 0) {
+        fast = sustained = baseline = bands;
+        vigor = smoothstep(.25,.69,level)*smoothstep(.11,.44,raw.x+2.*raw.y);
+        stock = vigor>.52 ? silkStock : etchedStock;
+        previous = older = -1;
+        loud = energy = pressure = impulse;
+        weight = bass;
+        velocity = 3000.*bass*bass;
+        press.w = min(1.,level*7.);
+    }
+    age = min(15.,age+uDt);
+    cool = max(0.,cool-uDt);
+    press.z *= exp(-uDt/.064);
+    if (impulse>energy*1.18+.065 && cool<=0.) {
+        press.z = tanh(4.*(impulse-energy));
+        cool = .13;
+    }
+    energy = follow(energy,impulse,.085);
+    loud = follow(loud,impulse,2.2);
+    pressure = follow(pressure,impulse,.38);
+    changes(bands);
+    weight = follow(weight,bass,.63);
+    paper.z = follow(paper.z,tanh(7.*(bass-weight))*press.w*(.27+.73*vigor),.095);
+    float gain = (pressure-loud)/(.18+loud);
+    surplus = max(gain,surplus*exp(-uDt/1.05));
+    press.y = follow(press.y,min(.55,surplus*1.8)*(.18+.82*vigor),.24);
+    press.w = follow(press.w,min(1.,level*7.),.12);
+    flight.w = follow(flight.w,tanh(9.*(mid-.66))*press.w,.32);
+    float pace = mix(240.*press.w+520.*mid,3650.*bass*bass+1120.*mid,vigor);
+    velocity = follow(velocity,pace,.14);
+    double last = distanceFlown;
+    distanceFlown += double(velocity)/120.lf;
+    fresh = press.w<.002 ? 0. : min(4200.,fresh+velocity*uDt);
+    int advance = int(floor(distanceFlown/16.lf)-floor(last/16.lf));
+    head = (head+256-advance)%256;
+    vec2 shape = tanh(3.5*raw.zw);
+    for (int i=0; i<advance; ++i) imageStore(trail,ivec2(0,(head+i)%256),vec4(shape*shape,press.z,top));
+    press.x = float(mod(distanceFlown,16.lf));
+    paper.x = float(mod(distanceFlown*.00038lf,628.31853071795865lf));
+    float start = exp(-float(distanceFlown)/2930.);
+    flight.x = 113.+(223.+119.*vigor)*sin(paper.x*.86+.18)-560.*start;
+    flight.y = (84.+58.*vigor)*sin(paper.x*.72)+108.*start;
+    flight.z = .56+(.037+.072*vigor)*sin(paper.x*.78)-.071*start;
+}

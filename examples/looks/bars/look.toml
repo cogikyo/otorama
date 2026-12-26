@@ -1,0 +1,70 @@
+settle_s = 1
+finish = "srgb"
+buffers.Motion = 6912
+textures.levels = { size = [96, 3], format = "rgba32f" }
+draw = [
+  { comp = "motion.comp", groups = 3 },
+  { vert = "views.vert", frag = "main.frag", mode = "strip", vertices = 4, instances = 3, blend = "over" },
+]
+
+[params]
+show_left = 1
+show_right = 1
+show_ring = 1
+
+left_color = "#6380ec"
+left_gradient = 1.9
+left_tip = 0
+left_inset = 1
+left_top = 195
+left_width = 120
+left_height = 2110
+left_reach = 1
+left_bar_width = 2
+left_gap = 2
+left_contrast = 0.65
+left_low_taper = 0.15
+left_high_taper = 0.25
+left_exponent = 2.2
+left_gain_db = 0
+left_tilt_db = 1.5
+left_smoothing = 0.75
+left_attack_ms = 96
+left_release_ms = 220
+
+right_color = "#6380ec"
+right_gradient = 1.9
+right_tip = 0
+right_inset = 0
+right_top = 316
+right_width = 100
+right_height = 1924
+right_reach = 0.85
+right_bar_width = 2
+right_gap = 2
+right_contrast = 0.65
+right_low_taper = 0.15
+right_high_taper = 0.25
+right_exponent = 2.2
+right_gain_db = 0
+right_tilt_db = 1.5
+right_smoothing = 0.75
+right_attack_ms = 96
+right_release_ms = 220
+
+ring_color = "#6380ec"
+ring_gradient = 1.9
+ring_tip = 0
+ring_center_x = 0
+ring_center_y = 0
+ring_radius = 90
+ring_outer_radius = 200
+ring_reach = 0.8
+ring_spokes = 180
+ring_spoke_width = 3.5
+ring_rotation = 1.795195802
+ring_gain_db = 0
+ring_tilt_db = 1.5
+ring_smoothing = 1
+ring_attack_ms = 84
+ring_release_ms = 165

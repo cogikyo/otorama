@@ -1,0 +1,283 @@
+#version 430
+#include "light.glsl"
+#define UPDATE
+#include "state.glsl"
+layout(local_size_x = 48) in;
+layout(rg32f) writeonly uniform image2D bands;
+
+shared vec2 volume[48];
+shared vec2 flux[48];
+shared vec2 edge[48];
+shared float level[48];
+
+vec3 enamel(vec2 hue, float chroma, float strength) {
+    vec3 color = max(vec3(0.), unlab(vec3(.65, hue * chroma / max(.04, length(hue)))));
+    return color * (strength / max(color.r, max(color.g, color.b)));
+}
+
+Glass palette() {
+    const vec3 fallback[5] = vec3[5](vec3(17, 21, 45), vec3(69, 90, 182), vec3(154, 139, 238),
+                                     vec3(242, 147, 114), vec3(255, 224, 187));
+    Glass tint = Glass(lin(vag_blu_1) * vec3(2.12, 2.53, 3.26), vec3(.145, 1.29, 1.51),
+                       vec3(1.72, 2.32, 1.97), vec3(4.1, .8, .074), vec3(5., 2.1, .33));
+    bool art = false;
+    for (int i = 0; i < 5; i++)
+        art = art || any(notEqual(round(uAlbum[i] * 255.), fallback[i]));
+    if (!art) return tint;
+    vec2 dyes[5];
+    vec2 body = vec2(0.), ember = vec2(0.);
+    float best = 0., heatScore = 0.;
+    for (int i = 0; i < 5; i++) {
+        vec3 lab = oklab(lin(uAlbum[i]));
+        dyes[i] = lab.yz;
+        float prominence = length(lab.yz) * (1. - .18 * float(i)) * (1. - .7 * abs(.58 - lab.x));
+        if (prominence > best) {
+            body = dyes[i];
+            best = prominence;
+        }
+        float warmth = dot(lab.yz, vec2(.65, .76));
+        if (warmth > heatScore) {
+            ember = dyes[i];
+            heatScore = warmth;
+        }
+    }
+    vec2 sky = body;
+    best = 0.;
+    for (int i = 0; i < 5; i++) {
+        float separation = abs(body.x * dyes[i].y - body.y * dyes[i].x);
+        if (dot(body, dyes[i]) > 0. && separation > best) {
+            sky = dyes[i];
+            best = separation;
+        }
+    }
+    tint.body = enamel(body, mix(.125, .175, smoothstep(.035, .14, length(body))), 2.52);
+    tint.sky = enamel(sky, .13, 1.81);
+    tint.pearl = enamel(ember, .043, 2.55);
+    float warmth = smoothstep(.004, .04, heatScore);
+    tint.fire = mix(tint.fire, enamel(ember, .173, 3.9), warmth);
+    tint.gold = mix(tint.gold, enamel(ember, .116, 4.8), warmth);
+    return tint;
+}
+
+void develop() {
+    Glass target = palette();
+    float speed = uStep == 0 || awake == 0. ? 1. : 1. - exp(-uDt / 1.42);
+    glass.body = mix(glass.body, target.body, speed);
+    glass.sky = mix(glass.sky, target.sky, speed);
+    glass.pearl = mix(glass.pearl, target.pearl, speed);
+    glass.fire = mix(glass.fire, target.fire, speed);
+    glass.gold = mix(glass.gold, target.gold, speed);
+}
+
+vec2 peak(int band, int row) {
+    ivec2 p = ivec2(4 * band, row);
+    vec2 a = max(texelFetch(uHistory, p, 0).xy, texelFetchOffset(uHistory, p, 0, ivec2(1, 0)).xy);
+    vec2 b = max(texelFetchOffset(uHistory, p, 0, ivec2(2, 0)).xy,
+                 texelFetchOffset(uHistory, p, 0, ivec2(3, 0)).xy);
+    return max(a, b);
+}
+
+void measure(int i) {
+    vec2 current, old;
+    if (uLead < .14) {
+        current = texelFetch(uBands, ivec2(i, 0), 0).xy;
+        old = peak(i, 2);
+        raw[i] += (current - raw[i]) * (1. - exp(-uDt / .035));
+    } else {
+        vec2 center = uNowRow - vec2(2.13, .53);
+        float c = i < 19 ? center.x : center.y;
+        int start = max(0, int(center.x) - 5);
+        int stop = min(256, int(center.y) + 7);
+        int row = clamp(int(ceil(c)), start, stop - 3);
+        current = peak(i, row);
+        old = peak(i, row + 2);
+        float sum = 0.;
+        vec2 total = vec2(0.);
+        for (int j = start; j < stop; ++j) {
+            float d = (float(j) - c) / 1.75;
+            float weight = exp(-.5 * d * d);
+            total += peak(i, j) * weight;
+            sum += weight;
+        }
+        raw[i] = total / sum;
+    }
+    edge[i] = current;
+    flux[i] = current - old;
+    vec2 glide = texelFetch(uGlide, ivec2(i, 0), 0).xy;
+    vec2 body = (.52 * glide + .91 * sqrt(raw[i])) * mix(.86, 1.70, float(i) / 47.);
+    volume[i] = tanh(pow(body, vec2(1.32)) * 1.6);
+}
+
+void comb(int i) {
+    vec2 pair = .019 * (volume[max(i - 2, 0)] + volume[min(i + 2, 47)]) +
+                .211 * (volume[max(i - 1, 0)] + volume[min(i + 1, 47)]) + .54 * volume[i];
+    level[i] = .5 * (pair.x + pair.y);
+    rows[uStep % history][i] = pair;
+    const int ages[8] = int[8](0, 14, 24, 37, 56, 82, 116, 170);
+    for (int j = 0; j < 8; j++) {
+        int r = (uStep + history - ages[j]) % history;
+        imageStore(bands, ivec2(i, j), vec4(rows[r][i], 0., 1.));
+    }
+}
+
+void attacks() {
+    const int split[4] = int[4](0, 12, 25, 48);
+    const float gates[3] = float[3](.14, .081, .043);
+    const float gain[3] = float[3](1., .79, .72);
+    const float travel[3] = float[3](.19, .108, .076);
+    const float width[3] = float[3](.010, .008, .006);
+    for (int k = 0; k < 3; k++) {
+        if (uStep - last[k] < (k == 0 ? 33 : 26)) continue;
+        float strength = 0.;
+        float origin = 0.;
+        for (int i = split[k]; i < split[k + 1]; i++) {
+            float high = max(flux[i].x, flux[i].y);
+            if (high > strength) {
+                strength = high;
+                origin = float(i) * (flux[i].x >= flux[i].y ? -1. : 1.) / 94.;
+            }
+        }
+        if (strength < gates[k]) continue;
+        last[k] = uStep;
+        for (int j = 0; j < 5; j++)
+            pulses[j] = pulses[j + 1];
+        pulses[5] = Pulse(uStep, k, origin, min(1., strength / gates[k] * .84) * gain[k]);
+    }
+    int n = 0;
+    for (int j = 0; j < 6; j++) {
+        Pulse p = pulses[j];
+        float t = float(uStep - p.start) / (.46 * 120.);
+        if (t >= 1.) continue;
+        float dir = (p.origin > 0. ? 1. : -1.) * (p.lane == 0 ? -1. : 1.);
+        float a = 1. - t * t;
+        heat[n++] =
+            vec4(folded(p.origin) + dir * travel[p.lane] * t, p.strength * a * a, width[p.lane], dir);
+    }
+    for (int i = n; i < 6; i++)
+        heat[i] = vec4(0.);
+    float bass = 0.;
+    int pitch = 0;
+    for (int i = 0; i < 10; i++) {
+        float v = max(edge[i].x, edge[i].y);
+        if (v > bass) {
+            bass = v;
+            pitch = i;
+        }
+    }
+    if (uStep > 360 && uStep - flare > 540 && bass > max(.19, 4.2 * low)) {
+        flare = uStep;
+        flight.y = float(pitch) / 94.;
+    }
+    flight.x = float(uStep - flare) / 252.;
+    low += (bass - low) * (1. - exp(-uDt / 1.55));
+}
+
+void drive() {
+    vec3 peaks = vec3(0.);
+    for (int i = 0; i < 48; i++) {
+        int k = i < 12 ? 0 : i < 31 ? 1 : 2;
+        peaks[k] = max(peaks[k], level[i]);
+    }
+    float pressure = dot(peaks, vec3(.46, .36, .18));
+    fast += (pressure - fast) * (1. - exp(-uDt / .24));
+    slow += (pressure - slow) * (1. - exp(-uDt / 1.6));
+    tension = tanh(4. * (fast - slow));
+    angle += double(dot(peaks, vec3(.42, .78, .29)) + .45 * fast) / 120.lf;
+    if (angle > 314.1592653589793lf) angle -= 314.1592653589793lf;
+    phase = float(angle);
+    presence = clamp(presence + uDt * (pressure > .016 ? 5. : -.61), 0., 1.);
+    awake = smoothstep(0., 1., presence);
+}
+
+void contour() {
+    dvec4 goal = dvec4(screen * .5, 493., 493.);
+    dvec2 target = dvec2(493., 1.);
+    if (uCount > 0) {
+        vec4 center = vec4(0.);
+        float total = 0.;
+        for (int i = 0; i < uCount; i++) {
+            center += uWindows[i] * uWindowInfo[i].y;
+            total += uWindowInfo[i].y;
+        }
+        center /= total;
+        vec2 lo = vec2(1.), hi = vec2(0.);
+        for (int i = 0; i < uCount; i++) {
+            vec4 r = uCount == 1 ? uWindows[i] : center + (uWindows[i] - center) * uWindowInfo[i].y;
+            lo = min(lo, r.xy);
+            hi = max(hi, r.xy + r.zw);
+        }
+        dvec2 l = dvec2(lo) * screen, h = dvec2(hi) * screen;
+        goal = dvec4(.5 * (h + l), .5 * (h - l) + 4.);
+        target = dvec2(45., 0.);
+    }
+    if (uStep == 0) {
+        bounds = goal;
+        corner = target;
+    }
+    bool folding = abs(corner.y - target.y) > .03;
+    double omega = folding ? 14. : 42.;
+    double decay = folding ? .8898817709880238lf : .7046880897187134lf;
+    dvec4 delta = bounds - goal, impulse = speed + omega * delta;
+    dvec2 change = corner - target, force = turn + omega * change;
+    speed = (speed - omega / 120.lf * impulse) * decay;
+    turn = (turn - omega / 120.lf * force) * decay;
+    bounds = goal + (delta + impulse / 120.lf) * decay;
+    corner = target + (change + force / 120.lf) * decay;
+    box = vec4(bounds);
+    radius = float(corner.x);
+    free = float(corner.y);
+    float r = radius + (1. - free) * clamp(.17 * (2980. - box.z - box.w), 24., 192.);
+    arc = r * 1.570796327;
+    vec2 sides = 2. * (box.zw - radius) + arc;
+    halfLength = sides.x + sides.y;
+    vertical = sides.y / halfLength;
+    room = max(free, smoothstep(42., 435., min(1920. - box.z, 1080. - box.w)));
+}
+
+uint gaps() {
+    seamCount = 0;
+    int n = 0;
+    for (int i = 0; i < uCount; i++) {
+        dvec4 a = dvec4(uWindows[i]) * screen.xyxy;
+        for (int j = 0; j < i; j++) {
+            dvec4 b = dvec4(uWindows[j]) * screen.xyxy;
+            for (int k = 0; k < 2; k++) {
+                int t = 1 - k;
+                double side = min(a[k] + a[k + 2], b[k] + b[k + 2]);
+                double gap = max(a[k], b[k]) - side;
+                if (gap <= 4. || gap >= 42.) continue;
+                double bottom = max(a[t], b[t]);
+                double length = min(a[t] + a[t + 2], b[t] + b[t + 2]) - bottom;
+                if (length < 8.) continue;
+                n += int(length / 5.5);
+                seams[seamCount++] =
+                    Seam(vec4(side, gap, bottom, k), uWindowInfo[i].y * uWindowInfo[j].y, n);
+            }
+        }
+    }
+    return uint(n);
+}
+
+void main() {
+    int i = int(gl_LocalInvocationID.x);
+    measure(i);
+    barrier();
+    comb(i);
+    barrier();
+    if (i != 0) return;
+    if (uStep == 0) {
+        for (int k = 0; k < 3; k++)
+            last[k] = -1200;
+        for (int j = 0; j < 6; j++)
+            pulses[j].start = -1200;
+        flare = -1200;
+    }
+    develop();
+    drive();
+    contour();
+    attacks();
+    uInstances[0] = awake > 0. ? uint(fibers) : 0u;
+    uInstances[1] = uInstances[0] * (bounds.z < 1770. || bounds.w < 950. ? 7u : 1u);
+    uInstances[2] = awake > 0. && flight.x < 1. ? 84u : 0u;
+    uInstances[3] = awake > 0. ? gaps() : 0u;
+}

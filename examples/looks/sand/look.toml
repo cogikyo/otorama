@@ -1,0 +1,26 @@
+settle_s = 1.4
+still = "keep"
+glow = 0
+buffers.Signal = 4096
+buffers.Plate = 9600000
+buffers.Scatter = 6400000
+buffers.Bed = 4147200
+buffers.Air = 816384
+textures.pile = { size=[960,540] }
+textures.relief = { size=[960,540] }
+init = [{ comp="sow.comp", groups=1563 }]
+step = [
+  { comp="ears.comp" },
+  { comp="move.comp", groups=1563 },
+]
+draw = [
+  { comp="clear.comp", groups=2025 },
+  { comp="cast.comp", groups=1563 },
+  { comp="prefix.comp" },
+  { comp="sort.comp", groups=1563 },
+  { frag="pile.frag", target=["pile"] },
+  { frag="relief.frag", target=["relief"] },
+  { frag="plate.frag" },
+  { vert="sand.vert", frag="sand.frag", mode="points", vertices=200000, blend="over" },
+  { vert="sand.vert", frag="sand.frag", mode="points", vertices=1, instances=200000, indirect=0, kind=1, blend="over" },
+]

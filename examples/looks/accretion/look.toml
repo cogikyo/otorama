@@ -1,0 +1,20 @@
+hz = 60
+settle_s = 2.6
+still = "keep"
+glow = 0.255
+
+buffers.State = 1024
+buffers.Grains = 5824000
+textures.record = { size = [48, 2402], format = "rgba32f", repeat_y = true }
+textures.haze = { scale = 0.5 }
+
+step = [{ comp = "step.comp" }]
+draw = [
+  { comp = "begin.comp" },
+  { comp = "expose.comp", groups = 1422 },
+  { vert = "dust.vert", frag = "dust.frag", mode = "strip", blend = "add", vertices = 4, instances = 182000, indirect = 1, kind = 1, target=["haze"], clear = true },
+  { frag = "sky.frag" },
+  { vert = "fiber.vert", frag = "dust.frag", mode = "strip", blend = "add", vertices = 642, instances = 216 },
+  { vert = "wake.vert", frag = "dust.frag", mode = "strip", blend = "add", vertices = 4, instances = 16384, indirect = 2 },
+  { vert = "dust.vert", frag = "dust.frag", mode = "strip", blend = "add", vertices = 4, instances = 182000, indirect = 0 },
+]

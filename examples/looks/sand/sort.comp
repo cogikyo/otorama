@@ -1,0 +1,12 @@
+#version 430
+#include "lab.glsl"
+#include "plate.glsl"
+#define UPDATE
+#include "air.glsl"
+layout(local_size_x=128) in;
+void main() {
+    uint id=gl_GlobalInvocationID.x;
+    if(id>=g.length() || uInstances[0]==0u) return;
+    float z=g[id].pos.z;
+    if(z>0.) flight[atomicAdd(levels[band(z)],1u)]=id;
+}
