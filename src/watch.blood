@@ -1,0 +1,154 @@
+namespace otorama.config
+
+priv const SELF: u32 = 0x400 | 0x800
+priv const CHILDREN: u32 = 0x02 | 0x04 | 0x08 | 0x40 | 0x80 | 0x100 | 0x200
+priv const ONLY_DIR: u32 = 0x01000000
+priv const MASK_ADD: u32 = 0x20000000
+priv const DEBOUNCE_NS: u64 = 40_000_000
+priv const MAX_FILE: u64 = 1_048_576
+
+priv struct Interest { wd: i32, name: str }
+
+pub linear struct Watch {
+    priv handles: std.sys.LinuxWatchHandles
+    priv files: Vec<Interest>
+    priv due: Option<u64> = .None
+}
+
+priv fn handles() -> std.sys.LinuxWatchHandles needs { std.sys.Fs } fails { Error } {
+    std.sys.pal_watch_linux_open() catch { e => fail Error { message: "cannot watch scene files: $e" } }
+}
+
+pub fn Watch.open() -> Watch needs { std.sys.Fs } fails { Error } {
+    Watch { handles: handles()?, files: [] }
+}
+
+pub fn Watch.close(move w: Watch) needs { std.sys.Fs } {
+    let Watch { handles: h, .. } = move w
+    std.sys.pal_watch_linux_close(h.ifd, h.ep)
+}
+
+pub fn Watch.fd(w: Watch) -> i32 { w.handles.ifd }
+
+pub fn Watch.deadline(w: Watch) -> Option<u64> { w.due }
+
+priv fn Watch.changed(w: Watch, events: [u8]) -> bool {
+    let at: u64 = 0
+    while at + 16 <= events.len() {
+        let wd = std.bytes.load_i32_le(events, at)
+        let size = std.bytes.load_u32_le(events, at + 12).to_u64()
+        at += 16
+        if size == 0 || at + size > events.len() { return true }
+        let end = std.bytes.find_byte(events, at, at + size, 0)
+        for f in w.files {
+            if wd == f.wd && std.bytes.eq(events[at..end], f.name) { return true }
+        }
+        at += size
+    }
+    false
+}
+
+pub fn Watch.drain(mut w: Watch, now_ns: u64) needs { std.sys.Fs } {
+    let buf: [u8; 8192] = [0; 8192]
+    for _ in 0..4 {
+        let n = std.sys.pal_watch_linux_read(w.fd(), mut buf)
+        if n <= 0 { return }
+        if w.changed(buf[0..n.to_u64()]) { w.due = .Some(now_ns + DEBOUNCE_NS) }
+    }
+}
+
+priv fn Watch.add(mut w: Watch, dir: str, name: str) needs { std.sys.Fs } fails { Error } {
+    let mask = if name.is_empty() { SELF } else { SELF | CHILDREN }
+    let wd = std.sys.pal_watch_linux_add_watch(w.fd(), dir, mask | ONLY_DIR | MASK_ADD)
+    if wd < 0 { fail Error { message: "$dir:1: cannot watch directory; check permissions and inotify limits" } }
+    if name.is_empty() { return }
+    for f in w.files {
+        if wd == f.wd && name == f.name { return }
+    }
+    w.files.push(Interest { wd, name: name.clone() })
+}
+
+priv fn Watch.track(mut w: Watch, path: str) needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    let dir = if path.starts_with("/") { "/" } else { "." }
+    let todo = path.split("/")
+    todo.reverse()
+    let links: u64 = 0
+    while !todo.is_empty() {
+        let name = todo.pop() ?? ""
+        if name.is_empty() || name == "." { continue }
+        let next = std.path.join(dir, name)
+        if name == ".." {
+            dir = next
+            continue
+        }
+        if todo.is_empty() { w.add(dir, name)? }
+        let stat = std.sys.Fs.stat(next) catch {
+            std.sys.IoError { kind: .NotFound, .. } => {
+                w.add(dir, name)?
+                std.sys.Fs.stat(next)?
+            }
+            e => fail e
+        }
+        if stat.kind == .Symlink {
+            w.add(dir, name)?
+            links += 1
+            if links > 40 { fail Error { message: "$path:1: too many symbolic links" } }
+            let target = std.sys.Fs.read_link(next)?
+            if target.starts_with("/") { dir = "/" }
+            let parts = target.split("/")
+            parts.reverse()
+            for part in parts { todo.push(part.clone()) }
+        } else if stat.kind == .Dir {
+            w.add(next, "")?
+            dir = next
+        } else {
+            if !todo.is_empty() { w.add(dir, name)? }
+            return
+        }
+    }
+}
+
+priv fn Watch.read(mut w: Watch, path: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { Error } {
+    try {
+        w.track(path)?
+        std.sys.Fs.read_regular_bounded(path, MAX_FILE)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail Error { message: "$path:1: $kind; expected a regular file of at most 1 MiB" }
+        _ => ?
+    }
+}
+
+priv fn shader_error(path: str, bytes: [u8], at: u64) -> Error {
+    let line: u64 = 1
+    for b in bytes[0..at] {
+        if b == '\n' { line += 1 }
+    }
+    Error { message: "$path:$line: expected UTF-8 shader text without NUL" }
+}
+
+pub fn Watch.load(mut w: Watch, path: str) -> Scene needs { std.sys.Fs } fails { Error } {
+    w.due = .None
+    if !w.files.is_empty() {
+        let h = handles()?
+        std.sys.pal_watch_linux_close(w.handles.ifd, w.handles.ep)
+        w.handles = h
+        w.files.clear()
+    }
+    let bytes = w.read(path)?
+    let scene = parse(path, bytes)?
+    let shaders: Map<str, str> = Map.new()
+    let total: u64 = 0
+    for v in mut scene.views {
+        if shaders.lookup(v.shader) is .Some(source) {
+            v.source = source
+        } else {
+            let data = w.read(v.shader)?
+            v.source = data.to_str() catch { std.Malformed { at } => fail shader_error(v.shader, data, at) }
+            if v.source.contains("\0") { fail shader_error(v.shader, data, v.source.find("\0") ?? 0) }
+            shaders.insert(v.shader.clone(), v.source.clone())
+        }
+        total += v.source.len()
+        if total > 16_777_216 { fail Error { message: "$path:${v.line}: expected at most 16 MiB of shader text across all views" } }
+    }
+    scene
+}
