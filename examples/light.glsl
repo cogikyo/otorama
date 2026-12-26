@@ -33,12 +33,14 @@ vec3 gradient(vec3 a, vec3 b, float t) {
     return blend(lin(a), lin(b), t);
 }
 
-vec2 curve(vec2 bands[48], float pitch) {
-    float x = clamp(pitch, 0.0, 1.0) * 48.0 - 0.5;
-    int i = int(floor(x));
-    float t = fract(x), s = 1.0 - t;
-    vec4 w = vec4(s*s*s, 4.0 - 6.0*t*t + 3.0*t*t*t, 4.0 - 6.0*s*s + 3.0*s*s*s, t*t*t);
-    vec2 v = vec2(0.0);
-    for (int k = 0; k < 4; k++) v += w[k] * bands[clamp(i + k - 1, 0, 47)];
-    return v / 6.0;
+int otoramaBand(float pitch, int offset) {
+    return clamp(int(floor(clamp(pitch, 0.0, 1.0) * 48.0 - 0.5)) + offset, 0, 47);
 }
+
+vec2 otoramaSpline(float pitch, vec2 a, vec2 b, vec2 c, vec2 d) {
+    float t = fract(clamp(pitch, 0.0, 1.0) * 48.0 - 0.5), s = 1.0 - t;
+    vec4 w = vec4(s*s*s, 4.0 - 6.0*t*t + 3.0*t*t*t, 4.0 - 6.0*s*s + 3.0*s*s*s, t*t*t);
+    return (a*w.x + b*w.y + c*w.z + d*w.w) / 6.0;
+}
+
+#define curve(b,p) otoramaSpline(p, b[otoramaBand(p,-1)], b[otoramaBand(p,0)], b[otoramaBand(p,1)], b[otoramaBand(p,2)])

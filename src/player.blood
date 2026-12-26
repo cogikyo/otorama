@@ -81,7 +81,7 @@ priv fn replacements(mut h: Host, scene: otorama.config.Scene, candidate: otoram
                 if pane.output != requests[i].output { continue }
                 let old = h.scene.looks[pane.index]
                 if old.id != look.id && pane.player is .Some(p) && (pane.playing || old.keep || p.stage.fading()) {
-                    stage.snapshot(p.stage, h.renderer.live.plans[pane.index], old.glow)?
+                    stage.snapshot(p.stage, h.renderer.live.plans[pane.index])?
                 }
             }
             stage.attach(look, candidate.plans[index].inputs) catch { e => fail otorama.render.Error.at(move e, look.path) }
@@ -133,7 +133,7 @@ priv fn play(
     errdefer otorama.render.Stage.close(move player.stage)
     player.stage.fade(now)
     if !active && (!look.keep || !pane.dirty) {
-        player.stage.still(plan, look.glow, look.keep)
+        player.stage.still(plan, look.keep)
     } else {
         draw(mut player, r, index, look, album, analysis, engine, now, lead, windows, active, pane.playing, pane.period, pane.last)
     }

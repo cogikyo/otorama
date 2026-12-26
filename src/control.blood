@@ -221,7 +221,7 @@ pub fn Server.list(mut s: Server, id: u64, names: str) needs { Unix } {
     }
     for p in mut s.peers {
         if p.fd >= 0 && p.id == id {
-            send(std.os.from_raw(p.fd), "ok\n$names\n")
+            send(std.os.from_raw(p.fd), if names.is_empty() { "ok" } else { "ok\n$names\n" })
             p = Peer {}
             return
         }

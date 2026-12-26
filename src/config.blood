@@ -221,7 +221,7 @@ priv fn selector(src: Source, key: str, value: toml.Value, choice: str) -> str f
 priv fn Watch.locate(mut w: Watch, lib: Library, id: str) -> str needs { std.sys.Fs } fails { Error } {
     for base in lib.roots() {
         let root = std.path.join(base, id)
-        if w.exists(root)? { return root }
+        if w.exists("$root/look.toml")? { return root }
     }
     fail Error { message: "unknown look '$id'; see otorama ctl looks" }
 }

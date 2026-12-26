@@ -1,6 +1,11 @@
 namespace otorama
 
 priv const USAGE: str = "usage: otorama [--config PATH] [--hidden]\n       ${otorama.control.USAGE}"
+priv const M_ARENA_MAX: i32 = -8
+
+priv extern service Glibc {
+    fn mallopt(param: i32, value: i32) -> i32 = "mallopt"
+}
 
 priv fn config_path() -> str needs { std.sys.Env } fails { DisplayError } {
     if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(dir) && dir.starts_with("/") {
@@ -44,9 +49,10 @@ priv fn cli(args: [str]) needs { Platform, std.sys.Env, std.tasks.Tasks } fails 
 
 pub fn main() -> u8 {
     provide {
-        std.sys.Host, std.tasks.PoolTasks, std.Unsafe, Wl,
+        std.sys.Host, std.tasks.PoolTasks, std.Unsafe, Glibc, Wl,
         otorama.capture.PipeWire, otorama.control.Unix, otorama.render.Egl, otorama.render.Gl, otorama.config.Png
     } {
+        let _ = Glibc.mallopt(M_ARENA_MAX, 2)
         let error = try {
             cli(std.os.args())?
             return 0

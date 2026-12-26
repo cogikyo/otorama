@@ -66,6 +66,8 @@ pub shareable extern service Gl {
     fn buffer(target: u32, id: u32) = "glBindBuffer"
     fn base(target: u32, index: u32, id: u32) = "glBindBufferBase"
     fn data(target: u32, size: u64, @ptr bytes: [u8], usage: u32) = "glBufferData"
+    fn reserve(target: u32, size: u64, data: u64, usage: u32) = "glBufferData"
+    fn clear_buffer(target: u32, internal: u32, format: u32, kind: u32, data: u64) = "glClearBufferData"
     fn free_buffers(n: i32, @ptr ids: [u32]) = "glDeleteBuffers"
     fn textures(n: i32, mut id: u32) = "glGenTextures"
     fn texture(target: u32, id: u32) = "glBindTexture"

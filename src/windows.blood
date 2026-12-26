@@ -43,6 +43,8 @@ priv struct Desk {
     path: str = ""
     events: i32 = -1
     query: i32 = -1
+    clients: bool = false
+    quiet: u64 = 0
     retry: u64 = 0
     sent: u64 = 0
     next: u64 = 0
@@ -89,10 +91,15 @@ priv fn watch_windows(mut d: Desk, mut poll: std.sys.Poller, now: u64, active: b
         d.stamp = 0
         return std.u64.MAX
     }
-    if !windows { disconnect_window(mut d.events, mut poll)? }
-    if windows && d.events < 0 && now >= d.retry {
+    if d.events < 0 && now >= d.retry {
         d.events = connect_window("${d.path}/.socket2.sock", mut poll, EVENTS, "")?
         d.retry = now + 1000000000
+        d.quiet = now
+    }
+    if windows && !d.clients {
+        disconnect_window(mut d.query, mut poll)?
+        d.next = 0
+        d.stamp = 0
     }
     if d.query >= 0 {
         if now < d.sent + 100000000 { return d.sent + 100000000 }
@@ -101,6 +108,7 @@ priv fn watch_windows(mut d: Desk, mut poll: std.sys.Poller, now: u64, active: b
     }
     if now >= d.next {
         if d.bytes.is_empty() { d.bytes = Vec.filled(262144, 0) }
+        d.clients = windows
         let query = if windows { "[[BATCH]]j/monitors;j/clients" } else { "j/monitors" }
         d.query = connect_window("${d.path}/.socket.sock", mut poll, CLIENTS, query)?
         d.sent = now
@@ -133,7 +141,10 @@ priv fn snapshot(mut d: Desk, now: u64) fails { std.json.Bad } {
     let docs = std.json.Cursor.new(d.bytes[0..d.used])
     let .Some(screens) = docs.next_doc()? else { return }
     let monitors = screens.decode<Vec<Monitor>>()?
-    let clients = if docs.next_doc()? is .Some(list) { list.decode<Vec<Client>>()? } else { [] }
+    let clients = if d.clients {
+        let .Some(list) = docs.next_doc()? else { return }
+        list.decode<Vec<Client>>()?
+    } else { [] }
     if !docs.at_end() { return }
     d.asleep.clear()
     for m in monitors {
@@ -161,7 +172,8 @@ priv fn snapshot(mut d: Desk, now: u64) fails { std.json.Bad } {
             move prev
         } else {
             d.serial = d.serial % 16777215 + 1
-            Window { key: c.stableId.clone(), id: d.serial, start: goal, goal, changed: now, visible, floating: c.floating, focus: false }
+            let changed = if fresh || d.events < 0 { now } else { d.quiet }
+            Window { key: c.stableId.clone(), id: d.serial, start: goal, goal, changed, visible, floating: c.floating, focus: false }
         }
         w.floating = c.floating
         w.visible = visible
@@ -174,7 +186,9 @@ priv fn snapshot(mut d: Desk, now: u64) fails { std.json.Bad } {
 }
 
 priv fn pending_windows(d: Desk, now: u64) -> Option<u64> {
-    if d.path.is_empty() || d.stamp != 0 { return .None }
+    if d.path.is_empty() { return .None }
+    if !d.clients { return .Some(now + 8000000) }
+    if d.stamp != 0 { return .None }
     if d.next == 0 { return .Some(now + 8000000) }
     if d.query >= 0 && now < d.sent + 8000000 { return .Some(d.sent + 8000000) }
     .None
@@ -189,6 +203,8 @@ priv fn receive_windows(mut d: Desk, mut poll: std.sys.Poller, token: std.sys.To
         else {
             let text = std.text.from_utf8_slice(bytes[0..n.to_u64()]) ?? ""
             if text.contains("window") || text.contains("workspace") || text.contains("special") || text.contains("fullscreen") {
+                d.quiet = now
+                if !d.clients { return }
                 d.next = 0
                 d.rapid = now + 150000000
             }

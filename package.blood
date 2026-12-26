@@ -11,7 +11,7 @@ Package {
         symbols: [
             "wl_display_*", "wl_proxy_*", "wl_egl_window_*",
             "otorama_registry", "otorama_output", "otorama_surface",
-            "dlsym", "strcmp", "strdup", "calloc", "free",
+            "dlsym", "strcmp", "strdup", "calloc", "free", "mallopt",
             "pw_*", "otorama_capture_*", "__atomic_load_8", "__atomic_exchange_8", "__atomic_compare_exchange_8",
             "bind", "connect", "chmod",
             "egl*", "gl*", "png_image_*"

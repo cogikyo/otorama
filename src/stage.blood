@@ -29,6 +29,7 @@ pub struct Stage {
     priv previous: Image = Image { w: 0, h: 0 }
     priv since: u64 = 0
     priv weight: f32 = 1.0
+    priv gain: f32 = -1.0
 }
 
 pub struct Windows {
@@ -125,7 +126,8 @@ priv fn buffer(mut s: Stage, bytes: u64, data: [u8]) -> u32 needs { Gl } fails {
     s.buffers.push(id)
     Gl.buffer(STORAGE, id)
     if data.is_empty() {
-        Gl.data(STORAGE, bytes, Vec.filled<u8>(bytes, 0), 0x88E8)
+        Gl.reserve(STORAGE, bytes, 0, 0x88E8)
+        Gl.clear_buffer(STORAGE, 0x8236, 0x8D94, 0x1405, 0)
     } else {
         Gl.data(STORAGE, bytes, data, 0x88E4)
     }
@@ -312,7 +314,7 @@ priv fn issue(mut s: Stage, p: otorama.config.Pass, index: u64) needs { Gl } {
     for pair in p.swap { s.images.swap(pair[0], pair[1]) }
 }
 
-priv fn finish(s: Stage, plan: Plan, gain: f32) needs { Gl } {
+priv fn finish(mut s: Stage, plan: Plan, gain: f32) needs { Gl } {
     Gl.disable(0x0B71)
     Gl.disable(0x0BE2)
     let src = s.images[s.main]
@@ -329,13 +331,14 @@ priv fn finish(s: Stage, plan: Plan, gain: f32) needs { Gl } {
         Gl.draw(4, 0, 3)
         src = s.bloom[i]
     }
-    compose(s, plan, gain, s.output)
+    s.gain = gain
+    compose(s, plan, s.output)
 }
 
-priv fn compose(s: Stage, plan: Plan, gain: f32, output: Image) needs { Gl } {
+priv fn compose(s: Stage, plan: Plan, output: Image) needs { Gl } {
     target(output)
     Gl.use_program(plan.grade)
-    Gl.scalar(0, gain)
+    Gl.scalar(0, s.gain)
     Gl.scalar(1, s.weight)
     bind_texture(s.images[s.main], 0)
     if !s.bloom.is_empty() { bind_texture(s.bloom[s.bloom.len() - 1], 1) }
@@ -343,13 +346,14 @@ priv fn compose(s: Stage, plan: Plan, gain: f32, output: Image) needs { Gl } {
     Gl.draw(4, 0, 3)
 }
 
-pub fn Stage.snapshot(mut s: Stage, old: Stage, plan: Plan, gain: f32) needs { Gl } fails { Error } {
+pub fn Stage.snapshot(mut s: Stage, old: Stage, plan: Plan) needs { Gl } fails { Error } {
     s.previous = Image { w: s.output.w, h: s.output.h, format: 0x8058 }
-    allocate(mut s.previous, false, [], mut s.memory)?
+    let temporary: u64 = 0
+    allocate(mut s.previous, false, [], mut temporary)?
     framebuffer(mut s.previous)?
     Gl.disable(0x0B71)
     Gl.disable(0x0BE2)
-    compose(old, plan, gain, s.previous)
+    compose(old, plan, s.previous)
     check_gl("switch")?
     s.weight = 0.0
 }
@@ -361,18 +365,16 @@ pub fn Stage.fade(mut s: Stage, now: u64) needs { Gl } {
     if s.since == 0 { s.since = now }
     let t = std.f32.min(1.0, now.saturating_sub(s.since).to_f32() / 280000000.0)
     s.weight = t * t * (3.0 - 2.0 * t)
-    if t >= 1.0 {
-        s.memory -= 4 * s.previous.w.to_u64() * s.previous.h.to_u64()
-        destroy(std.mem.replace(mut s.previous, Image { w: 0, h: 0 }))
-    }
+    if t >= 1.0 { destroy(std.mem.replace(mut s.previous, Image { w: 0, h: 0 })) }
 }
 
-pub fn Stage.still(s: Stage, plan: Plan, gain: f32, keep: bool) needs { Gl } {
+pub fn Stage.still(mut s: Stage, plan: Plan, keep: bool) needs { Gl } {
     if !keep {
         target(s.images[s.main])
         Gl.clear(0x4000)
+        s.gain = -1.0
     }
-    compose(s, plan, if keep { gain } else { -1.0 }, s.output)
+    compose(s, plan, s.output)
 }
 
 priv fn upload(im: Image, values: [f32]) needs { Gl } {
@@ -456,5 +458,5 @@ pub fn Renderer.run(
         }
         issue(mut s, p, i)
     }
-    if phase == .Draw { finish(s, plan, look.glow) }
+    if phase == .Draw { finish(mut s, plan, look.glow) }
 }

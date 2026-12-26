@@ -212,7 +212,7 @@ priv fn manifest(mut w: Watch, move f: Folder, id: str, overrides: Vec<Param>, s
     let .Table { entries } = doc else { fail src.error("", "expected look table") }
     let names: Set<str> = Set.new()
     for name in ["stage", "DrawCounts", "uInstances", "OTORAMA_COMPUTE", "OTORAMA_DRAW",
-                 "heard", "lin", "enc", "oklab", "unlab", "blend", "curve", "gradient"] {
+                 "heard", "lin", "enc", "oklab", "unlab", "blend", "curve", "gradient", "otoramaBand", "otoramaSpline"] {
         let _ = names.insert(name.clone())
     }
     for name in f.header.replace(","," ").replace(";"," ").replace("["," ").replace("\n"," ").split(" ") {

@@ -122,7 +122,7 @@ priv fn paint(mut h: Host, samples: bool) -> (u64, bool) needs { Wl, std.Unsafe,
         let cutoff = now.saturating_sub(wait)
         let (last, due) = h.analysis.activity(cutoff)
         let active = last != 0 && (last > pane.last || last + look.settle > cutoff)
-        if !pane.playing && (active || (pane.dirty && look.keep)) && h.renderer.live.plans[pane.index].inputs & 32 != 0 &&
+        if (!pane.playing || pane.dirty) && (active || (pane.dirty && look.keep)) && h.renderer.live.plans[pane.index].inputs & 32 != 0 &&
             pending_windows(h.desk, now) is .Some(deadline) {
             waiting = true
             pane.due = 0
@@ -244,6 +244,10 @@ priv fn command(mut h: Host, move request: otorama.control.Request, compiling: b
     let id = request.id
     match move request.command {
         .Hide => {
+            if h.hidden && h.unmap.is_none() {
+                h.server.reply(id, "")
+                return
+            }
             h.hidden = true
             clear(h.renderer, std.mem.take(mut h.panes))
             if compiling { h.reload = true }
@@ -348,11 +352,11 @@ priv fn drive(mut h: Host, compiling: bool) needs { Platform } fails { DisplayEr
                 let samples = capture(mut h, audio, now)?
                 let (due, waiting) = paint(mut h, samples)?
                 next = std.num.min(due, h.retry)
-                moving = waiting || h.panes.any({ p => p.playing })
+                moving = waiting || h.panes.any({ p => p.playing || (p.dirty && p.layer.callback != 0) })
             }
             next = std.num.min(next, watch_windows(mut h.desk, mut h.poll, now, moving, h.inputs & 32 != 0)?)
             if compiling && compiled { return }
-            if !compiling && !h.hidden {
+            if !compiling && (!h.hidden || h.scene.looks.is_empty()) {
                 let edit = h.watch.deadline() ?? std.u64.MAX
                 if h.reload || edit <= now { return }
                 next = std.num.min(next, edit)
