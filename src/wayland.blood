@@ -467,6 +467,29 @@ priv struct Events {
     ready: bool = true
 }
 
+priv struct Fence {
+    callback: u64
+    events: std.ffi.MutPtr<Events>
+    replies: Vec<u64> = []
+}
+
+priv fn sync(d: Display) -> Fence needs { Wl, std.Unsafe } fails { DisplayError } {
+    let events = allocate<Events>(1)?
+    errdefer Wl.free(events.raw())
+    events.write(Events { role: 0, ready: false })
+    let callback = construct(d.handle, 0, d.callback, 1, [0; 5])?
+    errdefer Wl.destroy(callback)
+    if Wl.listen(callback, Wl.surface(), events.raw(), 0) != 0 {
+        fail DisplayError { reason: "cannot confirm unmap with Wayland" }
+    }
+    Fence { callback, events }
+}
+
+priv fn close_fence(move fence: Fence) needs { Wl } {
+    Wl.destroy(fence.callback)
+    Wl.free(fence.events.raw())
+}
+
 @c_fn("otorama_surface")
 pub fn surface_event(state: u64, target: u64, opcode: u32, _message: u64, arguments: u64) -> i32 {
     provide { std.Unsafe } {
@@ -486,6 +509,24 @@ pub fn surface_event(state: u64, target: u64, opcode: u32, _message: u64, argume
     }
 }
 
+@derive(Copy, Eq)
+priv struct Placement {
+    logical_width: i32
+    logical_height: i32
+    buffer_width: i32
+    buffer_height: i32
+    buffer_scale: i32
+}
+
+priv fn layout(mode: Mode) -> Placement {
+    let w = if mode.rotated { mode.height } else { mode.width }
+    let h = if mode.rotated { mode.width } else { mode.height }
+    let logical_width = if mode.logical_width == 0 { w / mode.scale } else { mode.logical_width }
+    let logical_height = if mode.logical_height == 0 { h / mode.scale } else { mode.logical_height }
+    let native = logical_width * mode.scale == w && logical_height * mode.scale == h
+    Placement { logical_width, logical_height, buffer_width: w, buffer_height: h, buffer_scale: if native { mode.scale } else { 1 } }
+}
+
 priv struct Layer {
     surface: u64
     role: u64
@@ -499,19 +540,17 @@ priv struct Layer {
 priv fn place(layer: Layer) needs { Wl } {
     let p = layer.placement
     send(layer.role, 0, p.logical_width.to_u64(), p.logical_height.to_u64())
-    let margins: [u64; 4] = [p.top.to_u64(), 0, 0, p.left.to_u64()]
-    let _ = Wl.marshal(layer.role, 3, 0, 1, 0, mut margins)
     send(layer.surface, 8, p.buffer_scale.to_u64(), 0)
     if layer.viewport != 0 { send(layer.viewport, 2, p.logical_width.to_u64(), p.logical_height.to_u64()) }
 }
 
-priv fn open_layer(d: Display, output: u64, level: u32, placement: Placement) -> Layer needs { Wl, std.Unsafe } fails { DisplayError } {
+priv fn open_layer(d: Display, output: u64, placement: Placement) -> Layer needs { Wl, std.Unsafe } fails { DisplayError } {
     let events = allocate<Events>(1)?
     errdefer Wl.free(events.raw())
     let version = Wl.version(d.compositor)
     let surface = construct(d.compositor, 0, core(c"wl_surface_interface")?, version, [0; 5])?
     errdefer destroy(surface, 0)
-    let role = construct(d.shell, 0, d.interfaces.add(1).raw(), 1, [0, surface, output, level.to_u64(), c"otorama".as_ptr()])?
+    let role = construct(d.shell, 0, d.interfaces.add(1).raw(), 1, [0, surface, output, 1, c"otorama".as_ptr()])?
     errdefer destroy(role, 7)
     events.write(Events { role })
     if Wl.listen(role, Wl.surface(), events.raw(), 0) != 0 {

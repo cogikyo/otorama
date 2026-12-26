@@ -259,6 +259,7 @@ pub struct Sound {
     pub build: f32 = 0.0
     priv step: Cursor = Cursor {}
     priv draw: Cursor = Cursor {}
+    priv reader: Detail = Detail {}
 }
 
 pub fn Sound.new() -> Sound { Sound {} }

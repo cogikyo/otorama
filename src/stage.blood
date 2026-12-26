@@ -26,6 +26,9 @@ pub struct Stage {
     priv counts: u32 = 0
     priv command: u32 = 0
     priv history: u64 = std.u64.MAX
+    priv previous: Image = Image { w: 0, h: 0 }
+    priv since: u64 = 0
+    priv weight: f32 = 1.0
 }
 
 pub struct Windows {
@@ -58,6 +61,7 @@ priv fn destroy(image: Image) needs { Gl } {
 }
 
 pub fn Stage.close(move s: Stage) needs { Gl } {
+    destroy(s.previous)
     for image in s.images { destroy(image) }
     for image in s.bloom { destroy(image) }
     if s.combined != 0 { Gl.free_targets(1, [s.combined]) }
@@ -261,15 +265,15 @@ pub fn create(look: otorama.config.Look, inputs: u32, w: i32, h: i32) -> Stage n
 @derive(Copy)
 pub struct Request { pub output: u32, pub index: u64, pub width: i32, pub height: i32 }
 
-pub fn Job.upload(job: Job, requests: Vec<Request>, views: Vec<otorama.config.View>) -> Vec<Stage> needs { Egl, Gl } fails { Error } {
-    let prior = enter(job, 0x30A2)?
+pub fn Job.upload(job: Job, requests: Vec<Request>, looks: Vec<otorama.config.Look>) -> Vec<Stage> needs { Egl, Gl } fails { Error } {
+    let prior = enter(job)?
     defer restore(prior)?
     defer Gl.texture(TEX, 0)
     defer Gl.buffer(STORAGE, 0)
     let stages: Vec<Stage> = []
     errdefer { for s in move stages { Stage.close(move s) } }
     for request in requests {
-        let .Some(look) = views[request.index].look else { fail Error { reason: "missing look" } }
+        let look = looks[request.index]
         let stage = storage_for(look, request.width, request.height) catch {
             e => fail Error.at(move e, look.path)
         }
@@ -325,12 +329,50 @@ priv fn finish(s: Stage, plan: Plan, gain: f32) needs { Gl } {
         Gl.draw(4, 0, 3)
         src = s.bloom[i]
     }
-    target(s.output)
+    compose(s, plan, gain, s.output)
+}
+
+priv fn compose(s: Stage, plan: Plan, gain: f32, output: Image) needs { Gl } {
+    target(output)
     Gl.use_program(plan.grade)
     Gl.scalar(0, gain)
+    Gl.scalar(1, s.weight)
     bind_texture(s.images[s.main], 0)
-    bind_texture(src, 1)
+    if !s.bloom.is_empty() { bind_texture(s.bloom[s.bloom.len() - 1], 1) }
+    if s.previous.id != 0 { bind_texture(s.previous, 2) }
     Gl.draw(4, 0, 3)
+}
+
+pub fn Stage.snapshot(mut s: Stage, old: Stage, plan: Plan, gain: f32) needs { Gl } fails { Error } {
+    s.previous = Image { w: s.output.w, h: s.output.h, format: 0x8058 }
+    allocate(mut s.previous, false, [], mut s.memory)?
+    framebuffer(mut s.previous)?
+    Gl.disable(0x0B71)
+    Gl.disable(0x0BE2)
+    compose(old, plan, gain, s.previous)
+    check_gl("switch")?
+    s.weight = 0.0
+}
+
+pub fn Stage.fading(s: Stage) -> bool { s.previous.id != 0 }
+
+pub fn Stage.fade(mut s: Stage, now: u64) needs { Gl } {
+    if !s.fading() { return }
+    if s.since == 0 { s.since = now }
+    let t = std.f32.min(1.0, now.saturating_sub(s.since).to_f32() / 280000000.0)
+    s.weight = t * t * (3.0 - 2.0 * t)
+    if t >= 1.0 {
+        s.memory -= 4 * s.previous.w.to_u64() * s.previous.h.to_u64()
+        destroy(std.mem.replace(mut s.previous, Image { w: 0, h: 0 }))
+    }
+}
+
+pub fn Stage.still(s: Stage, plan: Plan, gain: f32, keep: bool) needs { Gl } {
+    if !keep {
+        target(s.images[s.main])
+        Gl.clear(0x4000)
+    }
+    compose(s, plan, if keep { gain } else { -1.0 }, s.output)
 }
 
 priv fn upload(im: Image, values: [f32]) needs { Gl } {
@@ -349,7 +391,7 @@ pub fn Renderer.present(r: Renderer, surface: Surface, clear: bool) needs { Egl,
 }
 
 pub fn Renderer.run(
-    r: Renderer, plan_index: u64, mut s: Stage, look: otorama.config.Look, params: Vec<otorama.config.Param>,
+    r: Renderer, plan_index: u64, mut s: Stage, look: otorama.config.Look,
     phase: otorama.config.Phase, clock: Clock, audio: otorama.spectrum.Sound, windows: Windows, album: [f32],
 ) needs { Gl } {
     let plan = r.live.plans[plan_index]
@@ -406,7 +448,7 @@ pub fn Renderer.run(
                 .Windows => Gl.quads(loc, slot.count, windows.boxes)
                 .Info => Gl.triples(loc, slot.count, windows.info)
                 .Album => Gl.triples(loc, slot.count, album)
-                .Param(index) => match params[index].value {
+                .Param(index) => match look.params[index].value {
                     .Float(v) => Gl.scalar(loc, v)
                     .Rgb(x, y, z) => Gl.rgb(loc, x, y, z)
                 }

@@ -11,7 +11,6 @@ priv struct Player {
 
 priv fn release_player(mut pane: Pane) needs { otorama.render.Gl } {
     if pane.player.take() is .Some(p) { otorama.render.Stage.close(move p.stage) }
-    if pane.playing { pane.motion = otorama.spectrum.Motion.new() }
     pane.playing = false
     pane.last = 0
 }
@@ -33,18 +32,16 @@ priv fn replacements(mut h: Host, scene: otorama.config.Scene, candidate: otoram
     -> Vec<Replacement> needs { Platform, std.tasks.Tasks } fails { otorama.render.Error, DisplayError } {
     let out: Vec<Replacement> = []
     errdefer discard_stages(move out)
-    if h.hidden || !scene.stages { return move out }
+    if h.hidden { return move out }
     let requests: Vec<otorama.render.Request> = []
     for screen in h.display.screens {
-        let .Some(index) = scene.views.find_index({ v => selected(scene, v, screen) }) else { continue }
-        let v = scene.views[index]
-        let .Some(look) = v.look else { continue }
-        let .Some(p) = layout(screen.mode, v) else { continue }
+        let .Some(index) = scene.index(screen.name) else { continue }
+        let look = scene.looks[index]
+        let p = layout(screen.mode)
         let inputs = candidate.plans[index].inputs
-        if h.panes.find_index({ pane => pane.output == screen.id && pane.name == v.name }) is .Some(i) && h.panes[i].player is .Some(player) {
+        if h.panes.find_index({ pane => pane.output == screen.id }) is .Some(i) && h.panes[i].player is .Some(player) {
             let old = h.panes[i].index
-            let prev = h.scene.views[old]
-            if v.compatible(prev) && h.renderer.live.plans[old].layouts == candidate.plans[index].layouts {
+            if look.compatible(h.scene.looks[old]) && h.renderer.live.plans[old].layouts == candidate.plans[index].layouts {
                 let extras = player.stage.prepare(inputs, look.glow > 0.0) catch { e => fail otorama.render.Error.at(move e, look.path) }
                 out.push(Replacement { output: screen.id, extras: .Some(move extras) })
                 continue
@@ -57,7 +54,7 @@ priv fn replacements(mut h: Host, scene: otorama.config.Scene, candidate: otoram
     let (status, result) = scope {
         let task = fork {
             defer wake.wake()
-            try job.upload(requests, scene.views)
+            try job.upload(requests, scene.looks)
         }
         let status = try drive(mut h, true)
         (move status, std.tasks.Task.join_ok(move task))
@@ -74,11 +71,19 @@ priv fn replacements(mut h: Host, scene: otorama.config.Scene, candidate: otoram
         out.push(Replacement { output: requests[out.len() - offset].output, stage: .Some(move stage) })
     }
     if move status is .Err(err) { fail err }
-    if h.hidden || h.reload || h.watch.deadline().is_some() { return move out }
+    if h.hidden || h.reload { return move out }
     for i in 0..requests.len() {
         let index = requests[i].index
-        if scene.views[index].look is .Some(look) && out[offset + i].stage.take() is .Some(stage) {
+        let look = scene.looks[index]
+        if out[offset + i].stage.take() is .Some(stage) {
             errdefer otorama.render.Stage.close(move stage)
+            for pane in h.panes {
+                if pane.output != requests[i].output { continue }
+                let old = h.scene.looks[pane.index]
+                if old.id != look.id && pane.player is .Some(p) && (pane.playing || old.keep || p.stage.fading()) {
+                    stage.snapshot(p.stage, h.renderer.live.plans[pane.index], old.glow)?
+                }
+            }
             stage.attach(look, candidate.plans[index].inputs) catch { e => fail otorama.render.Error.at(move e, look.path) }
             out[offset + i].stage = .Some(move stage)
         }
@@ -88,7 +93,9 @@ priv fn replacements(mut h: Host, scene: otorama.config.Scene, candidate: otoram
 
 priv fn install(mut pane: Pane, mut ready: Replacement) needs { otorama.render.Gl } {
     if ready.stage.take() is .Some(stage) {
+        let last = pane.last
         release_player(mut pane)
+        pane.last = last
         pane.player = .Some(Player { stage: move stage })
     } else if pane.player.is_some() && ready.extras.take() is .Some(extras) && pane.player.take() is .Some(player) {
         player.stage.update(move extras)
@@ -100,7 +107,7 @@ priv fn seconds(ns: u64) -> f32 { (ns.to_f64() / 1.0e9).to_f32() }
 
 priv fn play(
     mut pane: Pane, r: otorama.render.Renderer, surface: otorama.render.Surface, display: Display,
-    look: otorama.config.Look, params: Vec<otorama.config.Param>, album: [f32],
+    look: otorama.config.Look, album: [f32],
     analysis: otorama.spectrum.Analysis, engine: otorama.spectrum.Engine,
     now: u64, lead: u64, windows: otorama.render.Windows, active: bool, next: u64,
 ) needs { Wl, std.Unsafe, otorama.render.Egl, otorama.render.Gl } fails { DisplayError, otorama.render.Error } {
@@ -112,8 +119,9 @@ priv fn play(
         let stage = otorama.render.create(look, plan.inputs, place.buffer_width, place.buffer_height)?
         pane.player = .Some(Player { stage: move stage })
     }
-    if active && pane.playing && pane.due > now && !pane.dirty { return }
-    if !active {
+    let fading = pane.player is .Some(p) && p.stage.fading()
+    if (active || fading) && pane.due > now && !pane.dirty && (pane.playing || fading) { return }
+    if !active && !fading {
         pane.due = next.saturating_add(lead)
         let clear = !look.keep && (pane.dirty || pane.playing)
         pane.playing = false
@@ -123,17 +131,41 @@ priv fn play(
     otorama.render.bind(r.display, surface.handle, r.context)?
     let .Some(player) = pane.player.take() else { return }
     errdefer otorama.render.Stage.close(move player.stage)
+    player.stage.fade(now)
+    if !active && (!look.keep || !pane.dirty) {
+        player.stage.still(plan, look.glow, look.keep)
+    } else {
+        draw(mut player, r, index, look, album, analysis, engine, now, lead, windows, active, pane.playing, pane.period, pane.last)
+    }
+    if active || player.stage.fading() {
+        request_frame(mut pane.layer, display)?
+        pane.due = if pane.playing { std.num.max(pane.due, now - pane.period / 2) + pane.period } else { now + pane.period }
+    } else { pane.due = next.saturating_add(lead) }
+    r.present(surface, false)?
+    pane.dirty = false
+    pane.playing = active
+    pane.last = cutoff
+    pane.player = .Some(move player)
+}
+
+priv fn draw(
+    mut player: Player, r: otorama.render.Renderer, index: u64, look: otorama.config.Look, album: [f32],
+    analysis: otorama.spectrum.Analysis, engine: otorama.spectrum.Engine, now: u64, lead: u64,
+    windows: otorama.render.Windows, active: bool, playing: bool, period: u64, last: u64,
+) needs { otorama.render.Gl } {
+    let plan = r.live.plans[index]
+    let cutoff = now.saturating_sub(lead)
     let first = player.start == 0
     if first { player.start = cutoff }
-    if !pane.playing {
+    if !playing {
         player.anchor = cutoff
         player.tick = 0
     }
-    let elapsed = if pane.playing { cutoff.saturating_sub(pane.last) } else { pane.period }
+    let elapsed = if playing { cutoff.saturating_sub(last) } else { period }
     let clock = otorama.render.Clock { time: 0.0, dt: 0.0, step: 0, lead: seconds(lead) }
     if first && look.passes.any({ p => p.phase == .Init }) {
-        player.sound.read(analysis, now, lead, 0.0, false, plan.init, seconds(pane.period))
-        r.run(index, mut player.stage, look, params, .Init, clock, player.sound, windows, album)
+        player.sound.read(analysis, now, lead, 0.0, false, plan.init, seconds(period))
+        r.run(index, mut player.stage, look, .Init, clock, player.sound, windows, album)
     }
     if (first || active) && plan.steps {
         let due = cutoff.saturating_sub(player.anchor) * look.hz / 1000000000 + 1
@@ -148,7 +180,7 @@ priv fn play(
             clock.time = seconds(stamp.saturating_sub(player.start))
             clock.dt = 1.0 / look.hz.to_f32()
             player.sound.read(analysis, stamp + lead, lead, clock.dt, true, plan.step, clock.dt)
-            r.run(index, mut player.stage, look, params, .Step, clock, player.sound, windows, album)
+            r.run(index, mut player.stage, look, .Step, clock, player.sound, windows, album)
             player.count += 1
             player.tick += 1
         }
@@ -156,16 +188,7 @@ priv fn play(
     clock.step = player.count.saturating_sub(1).to_i32()
     clock.time = seconds(cutoff.saturating_sub(player.start))
     clock.dt = seconds(elapsed)
-    player.sound.read(analysis, now, lead, clock.dt, false, plan.draw, seconds(pane.period))
-    if plan.draw & 16 != 0 { pane.motion.detail(engine, cutoff, pane.period, mut player.sound) }
-    r.run(index, mut player.stage, look, params, .Draw, clock, player.sound, windows, album)
-    if active {
-        request_frame(mut pane.layer, display)?
-        pane.due = if pane.playing { std.num.max(pane.due, now - pane.period / 2) + pane.period } else { now + pane.period }
-    }
-    r.present(surface, false)?
-    pane.dirty = false
-    pane.playing = active
-    pane.last = cutoff
-    pane.player = .Some(move player)
+    player.sound.read(analysis, now, lead, clock.dt, false, plan.draw, seconds(period))
+    if plan.draw & 16 != 0 { player.sound.detail(engine, cutoff, period) }
+    r.run(index, mut player.stage, look, .Draw, clock, player.sound, windows, album)
 }

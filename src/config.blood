@@ -3,28 +3,50 @@ namespace otorama.config
 pub struct Error { pub message: str }
 
 pub struct Scene {
-    pub stages: bool
     pub album: [f32; 15] = [0.0; 15]
     pub target: str = ""
-    pub delays: Map<str, u64>
-    pub views: Vec<View>
+    pub delays: Map<str, u64> = Map.new()
+    pub looks: Vec<Look> = []
+    pub light: str = ""
+    pub choice: str = ""
+    outputs: Map<str, str> = Map.new()
 }
 
-pub struct View {
-    pub look: Option<Look> = .None
-    pub name: str
-    pub output: str = "*"
-    pub layer: u32 = 1
-    pub anchor: str = "top-left"
-    pub x: i32 = 0
-    pub y: i32 = 0
-    pub width: i32
-    pub height: i32
-    pub settings: otorama.spectrum.Settings
-    pub shader: str
-    pub source: str
-    pub params: Vec<Param>
-    pub line: u64
+pub fn Scene.index(s: Scene, output: str) -> Option<u64> {
+    let id = s.outputs.get_view(output) ?? (s.outputs.get_view("*") ?? return .None)
+    s.looks.find_index({ look => look.id == id })
+}
+
+pub struct Library {
+    pub scene: str
+    pub optional: bool
+    pub data: str
+}
+
+priv fn valid(id: str) -> bool {
+    !id.trim().is_empty() && id != "." && id != ".." && !id.contains("/") &&
+        !id.contains("\0") && !id.contains("\n") && !id.contains("\r")
+}
+
+priv fn Library.roots(lib: Library) -> Vec<str> {
+    let local = std.path.join(std.path.parent(lib.scene) ?? ".", "looks")
+    let shared = std.path.join(lib.data, "looks")
+    if local == shared { [shared] } else { [local, shared] }
+}
+
+pub fn Library.list(lib: Library) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let ids: Vec<str> = []
+    for dir in lib.roots() {
+        if !std.sys.Fs.exists(dir)? { continue }
+        for entry in std.sys.Fs.list(dir)? {
+            if entry.kind == .Dir && valid(entry.name) && !ids.contains(entry.name) &&
+                std.sys.Fs.exists("$dir/${entry.name}/look.toml")? {
+                ids.push(entry.name.clone())
+            }
+        }
+    }
+    ids.sort()
+    std.text.join(ids, "\n")
 }
 
 pub struct Param { pub name: str, pub value: Value, pub line: u64 }
@@ -33,9 +55,9 @@ pub struct Param { pub name: str, pub value: Value, pub line: u64 }
 pub enum Value { Float(f32), Rgb(f32, f32, f32) }
 
 pub fn Scene.set(mut s: Scene, name: str, param: str, value: Value) fails { Error } {
-    for v in mut s.views {
-        if v.name != name { continue }
-        for p in mut v.params {
+    for look in mut s.looks {
+        if look.id != name { continue }
+        for p in mut look.params {
             if p.name != param { continue }
             if p.value is .Float(_) && !(value is .Float(_)) {
                 fail Error { message: "$name.$param: expected a number" }
@@ -48,7 +70,7 @@ pub fn Scene.set(mut s: Scene, name: str, param: str, value: Value) fails { Erro
         }
         fail Error { message: "$name: unknown parameter '$param'" }
     }
-    fail Error { message: "unknown view '$name'" }
+    fail Error { message: "look '$name' isn't active" }
 }
 
 priv fn rgb(text: str) -> Option<Value> {
@@ -183,85 +205,6 @@ priv fn params(src: Source, prefix: str, value: toml.Value, colors: Map<str, Val
     values
 }
 
-priv fn parse_view(src: Source, index: u64, value: toml.Value, colors: Map<str, Value>) -> View fails { Error } {
-    let prefix = "view[$index]"
-    let .Table { entries } = value else { fail src.error(prefix, "expected a [[view]] table") }
-    let v = View {
-        name: "", shader: "", source: "", width: -1, height: -1, line: src.at(prefix), params: []
-        settings: otorama.spectrum.Settings {}
-    }
-    for e in entries {
-        let key = "$prefix.${e.key}"
-        match e.key {
-            "name" | "output" | "shader" | "layer" | "anchor" => {
-                let .Some(s) = text(e.value) else { fail src.error(key, "expected a nonempty string without NUL") }
-                match e.key {
-                    "name" => v.name = s
-                    "output" => v.output = s
-                    "shader" => {
-                        if s.starts_with("/") { fail src.error(key, "expected a path relative to the scene file") }
-                        v.shader = std.path.join(std.path.parent(src.path) ?? "", s)
-                    }
-                    "layer" => v.layer = match s {
-                        "background" => 0
-                        "bottom" => 1
-                        "top" => 2
-                        "overlay" => 3
-                        _ => fail src.error(key, "expected background, bottom, top or overlay")
-                    }
-                    _ => match s {
-                        "top-left" | "top-right" | "bottom-left" | "bottom-right" |
-                        "top" | "bottom" | "left" | "right" | "center" => v.anchor = s
-                        _ => fail src.error(key, "expected a corner (e.g. top-left), edge or center")
-                    }
-                }
-            }
-            "x" | "y" | "width" | "height" => {
-                let min: i64 = if e.key == "x" || e.key == "y" { -1_000_000 } else { 0 }
-                let .Int { v: n } = e.value else { fail src.error(key, "expected whole pixels") }
-                if n < min || n > 1_000_000 { fail src.error(key, "expected $min..1000000 pixels") }
-                match e.key {
-                    "x" => v.x = n.to_i32()
-                    "y" => v.y = n.to_i32()
-                    "width" => v.width = n.to_i32()
-                    _ => v.height = n.to_i32()
-                }
-            }
-            "attack_ms" | "release_ms" | "gain_db" | "tilt_db" => {
-                let .Some(n) = number(e.value) else { fail src.error(key, "expected a finite number") }
-                if e.key == "attack_ms" || e.key == "release_ms" {
-                    if n < 0.0 || n > 60_000.0 { fail src.error(key, "expected 0..60000 ms") }
-                    if e.key == "attack_ms" { v.settings.attack_ms = n } else { v.settings.release_ms = n }
-                } else {
-                    if n < -120.0 || n > 120.0 { fail src.error(key, "expected -120..120 dB") }
-                    if e.key == "gain_db" { v.settings.gain_db = n } else { v.settings.tilt_db = n }
-                }
-            }
-            "smooth" => {
-                let .Some(n) = number(e.value) else { fail src.error(key, "expected a number in 0..1") }
-                if n < 0.0 || n > 1.0 { fail src.error(key, "expected a number in 0..1") }
-                v.settings.smooth = n
-            }
-            "auto_gain" => {
-                let .Bool { v: enabled } = e.value else { fail src.error(key, "expected true or false") }
-                v.settings.auto_gain = enabled
-            }
-            "params" => v.params = params(src, key, e.value, colors)?
-            _ => fail src.error(key, "unknown view setting; put shader inputs under [view.params]")
-        }
-    }
-    if v.name.is_empty() { fail src.error(prefix, "expected name = \"...\"") }
-    if v.shader.is_empty() { fail src.error(prefix, "expected shader = \"file.frag\"") }
-    if v.width < 0 || v.height < 0 { fail src.error(prefix, "expected both width and height in pixels") }
-    if v.width == 0 && v.anchor != "top" && v.anchor != "bottom" {
-        fail src.error("$prefix.width", "expected positive width; only top and bottom stretch horizontally")
-    }
-    if v.height == 0 && v.anchor != "left" && v.anchor != "right" {
-        fail src.error("$prefix.height", "expected positive height; only left and right stretch vertically")
-    }
-    v
-}
-
 priv fn document(path: str, bytes: [u8]) -> (toml.Value, Source) fails { Error } {
     try {
         (toml.parse_bytes(bytes)?, locations(path, bytes)?)
@@ -270,10 +213,23 @@ priv fn document(path: str, bytes: [u8]) -> (toml.Value, Source) fails { Error }
     }
 }
 
-priv fn load_scene(mut w: Watch, path: str) -> Scene needs { Files } fails { Error } {
+priv fn selector(src: Source, key: str, value: toml.Value, choice: str) -> str fails { Error } {
+    if text(value) is .Some(id) && valid(id) { return if choice.is_empty() { id } else { choice.clone() } }
+    fail src.error(key, "expected a look folder name")
+}
+
+priv fn Watch.locate(mut w: Watch, lib: Library, id: str) -> str needs { std.sys.Fs } fails { Error } {
+    for base in lib.roots() {
+        let root = std.path.join(base, id)
+        if w.exists(root)? { return root }
+    }
+    fail Error { message: "unknown look '$id'; see otorama ctl looks" }
+}
+
+pub fn Watch.load(mut w: Watch, lib: Library, choice: str) -> Scene needs { Files } fails { Error } {
+    if !choice.is_empty() && !valid(choice) { fail Error { message: "expected a look folder name" } }
+    let path = if lib.optional && !w.exists(lib.scene)? { "${lib.data}/config.toml" } else { lib.scene.clone() }
     let (doc, src) = document(path, read_file(mut w, path)?)?
-    let stages = doc.get_int("version") == .Some(2)
-    if !stages && doc.get_int("version") != .Some(1) { fail src.error("version", "expected version = 1 or 2") }
     let colors: Map<str, Value> = Map.new()
     if doc.get("colors") is .Some(table) { add_colors(mut colors, src, "colors", table)? }
     if doc.get("palette") is .Some(value) {
@@ -283,7 +239,8 @@ priv fn load_scene(mut w: Watch, path: str) -> Scene needs { Files } fails { Err
         let (palette, origin) = document(file, bytes)?
         add_colors(mut colors, origin, "", palette)?
     }
-    let scene = Scene { stages, delays: Map.new(), views: [] }
+    let scene = Scene { choice: choice.clone() }
+    let settings: Map<str, Vec<Param>> = Map.new()
     let fallback: [str; 5] = ["#11152d", "#455ab6", "#9a8bee", "#f29372", "#ffe0bb"]
     let complete = true
     for i in 0..5 { if !colors.contains("album$i") { complete = false } }
@@ -298,7 +255,7 @@ priv fn load_scene(mut w: Watch, path: str) -> Scene needs { Files } fails { Err
     if doc is .Table { entries } {
         for e in entries {
             match e.key {
-                "version" | "colors" | "palette" => continue
+                "colors" | "palette" => continue
                 "target" => {
                     let .Str { v } = e.value else { fail src.error("target", "expected a sink name or \"\"") }
                     if v.contains("\0") { fail src.error("target", "expected a sink name without NUL") }
@@ -314,31 +271,41 @@ priv fn load_scene(mut w: Watch, path: str) -> Scene needs { Files } fails { Err
                         scene.delays.insert(d.key.clone(), v.to_u64())
                     }
                 }
-                "stage" if stages => {
-                    let .Array { items } = e.value else { fail src.error("stage", "expected [[stage]] tables") }
-                    if items.len() > 16 { fail src.error("stage", "at most 16 stages") }
-                    for i in 0..items.len() {
-                        let v = stage(mut w, src, "stage[$i]", items[i], colors)?
-                        if scene.views.any({ other => other.name == v.name || other.output == v.output }) {
-                            fail src.error("stage[$i]", "duplicate name or output selector")
+                "look" => scene.outputs.insert("*", selector(src, "look", e.value, choice)?)
+                "outputs" => {
+                    let .Table { entries: screens } = e.value else { fail src.error("outputs", "expected output names and looks") }
+                    if screens.len() > 16 { fail src.error("outputs", "at most 16 named screens") }
+                    for screen in screens {
+                        let key = "outputs.${screen.key}"
+                        if screen.key == "*" || screen.key.trim().is_empty() || screen.key.contains("\0") {
+                            fail src.error(key, "expected a Wayland output name")
                         }
-                        scene.views.push(move v)
+                        scene.outputs.insert(screen.key.clone(), selector(src, key, screen.value, choice)?)
                     }
                 }
-                "view" if !stages => {
-                    let .Array { items } = e.value else { fail src.error("view", "expected [[view]] tables") }
-                    if items.len() > 128 { fail src.error("view", "expected at most 128 views") }
-                    let names: Set<str> = Set.new()
-                    for i in 0..items.len() {
-                        let v = parse_view(src, i, items[i], colors)?
-                        if !names.insert(v.name.clone()) { fail src.error("view[$i].name", "expected a unique name; '${v.name}' already exists") }
-                        scene.views.push(move v)
+                "params" => {
+                    let .Table { entries: looks } = e.value else { fail src.error("params", "expected settings per look") }
+                    for item in looks {
+                        let key = "params.${item.key}"
+                        if !valid(item.key) { fail src.error(key, "expected look name") }
+                        settings.insert(item.key.clone(), params(src, key, item.value, colors)?)
                     }
                 }
-                _ => fail src.error(e.key, "unexpected scene setting for this version")
+                _ => fail src.error(e.key, "unknown scene setting")
             }
         }
     }
-    if scene.views.is_empty() { fail src.error("", if stages { "expected [[stage]]" } else { "expected [[view]]" }) }
+    if scene.outputs.is_empty() { fail src.error("look", "set look or name screens in [outputs]") }
+    let inputs = w.header("${lib.data}/lab.glsl")?
+    scene.light = w.header("${lib.data}/light.glsl")?
+    for output in scene.outputs.keys_view() {
+        let id = scene.outputs.lookup(output) ?? continue
+        if scene.looks.any({ l => l.id == id }) { continue }
+        let root = w.locate(lib, id) catch {
+            Error { message } => fail src.error(if output == "*" { "look" } else { "outputs.$output" }, message)
+        }
+        let folder = Folder { root, files: Set.new(), sources: Map.new(), header: inputs.clone(), light: scene.light.clone() }
+        scene.looks.push(manifest(mut w, move folder, id, settings.remove(id) ?? [], path)?)
+    }
     scene
 }

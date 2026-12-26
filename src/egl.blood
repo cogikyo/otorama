@@ -29,19 +29,15 @@ pub shareable extern service Gl {
     fn delete_shader(shader: u32) = "glDeleteShader"
     fn program() -> u32 = "glCreateProgram"
     fn attach(program: u32, shader: u32) = "glAttachShader"
-    fn detach(program: u32, shader: u32) = "glDetachShader"
     fn link(program: u32) = "glLinkProgram"
     fn validate(program: u32) = "glValidateProgram"
     fn program_status(program: u32, key: u32, mut result: i32) = "glGetProgramiv"
     fn program_log(program: u32, limit: i32, mut length: i32, @ptr mut log: [u8]) = "glGetProgramInfoLog"
     fn use_program(program: u32) = "glUseProgram"
     fn delete_program(program: u32) = "glDeleteProgram"
-    fn active_uniform(program: u32, index: u32, capacity: i32, mut length: i32, mut size: i32, mut kind: u32, @ptr mut name: [u8]) = "glGetActiveUniform"
-    fn uniform(program: u32, name: std.ffi.CStr) -> i32 = "glGetUniformLocation"
     fn scalar(location: i32, value: f32) = "glUniform1f"
     fn pair(location: i32, x: f32, y: f32) = "glUniform2f"
     fn rgb(location: i32, r: f32, g: f32, b: f32) = "glUniform3f"
-    fn stereo(location: i32, count: i32, @ptr values: [f32]) = "glUniform2fv"
     fn viewport(x: i32, y: i32, width: i32, height: i32) = "glViewport"
     fn clear(mask: u32) = "glClear"
     fn draw(mode: u32, first: i32, count: i32) = "glDrawArrays"
@@ -119,16 +115,16 @@ pub fn bind(d: u64, target: u64, context: u64) needs { Egl } fails { Error } {
     if Egl.current(d, target, target, context) == 0 { fail egl_error("eglMakeCurrent") }
 }
 
-pub fn open(display: u64, stages: bool) -> Renderer needs { Egl, Gl } fails { Error } {
+pub fn open(display: u64) -> Renderer needs { Egl, Gl } fails { Error } {
     let d = Egl.platform(0x31D8, display, 0)
     if d == 0 { fail egl_error("eglGetPlatformDisplay(WAYLAND)") }
     let major: i32 = 0
     let minor: i32 = 0
     if Egl.init(d, mut major, mut minor) == 0 { fail egl_error("eglInitialize") }
     errdefer { let _ = Egl.terminate(d) }
-    if Egl.bind(if stages { 0x30A2 } else { 0x30A0 }) == 0 { fail egl_error("eglBindAPI") }
+    if Egl.bind(0x30A2) == 0 { fail egl_error("eglBindAPI") }
     let attrs: [i32; 13] = [
-        0x3033, 0x0004, 0x3040, if stages { 8 } else { 0x0040 },
+        0x3033, 0x0004, 0x3040, 8,
         0x3024, 8, 0x3023, 8, 0x3022, 8, 0x3021, 8, 0x3038
     ]
     let config: u64 = 0
@@ -138,9 +134,7 @@ pub fn open(display: u64, stages: bool) -> Renderer needs { Egl, Gl } fails { Er
     let minimum: i32 = 0
     if Egl.attribute(d, config, 0x303B, mut minimum) == 0 { fail egl_error("EGL_MIN_SWAP_INTERVAL") }
     if minimum > 0 { fail Error { reason: "EGL requires swap interval $minimum, need zero for Wayland pacing" } }
-    let spec: Vec<i32> = if stages {
-        [0x3098, 4, 0x30FB, 3, 0x30FD, 1, 0x31B2, 1, 0x31BD, 0x31BF, 0x3038]
-    } else { [0x3098, 3, 0x3038] }
+    let spec: [i32; 11] = [0x3098, 4, 0x30FB, 3, 0x30FD, 1, 0x31B2, 1, 0x31BD, 0x31BF, 0x3038]
     let context = Egl.context(d, config, 0, spec)
     if context == 0 { fail egl_error("eglCreateContext") }
     errdefer { let _ = Egl.destroy_context(d, context) }
@@ -148,19 +142,17 @@ pub fn open(display: u64, stages: bool) -> Renderer needs { Egl, Gl } fails { Er
     if compiler == 0 { fail egl_error("eglCreateContext(compiler)") }
     errdefer { let _ = Egl.destroy_context(d, compiler) }
     bind(d, 0, context)?
-    if stages {
-        let flags: i32 = 0
-        let strategy: i32 = 0
-        Gl.integer(0x821E, mut flags)
-        Gl.integer(0x8256, mut strategy)
-        if flags & 4 == 0 || strategy != 0x8252 { fail Error { reason: "need robust GL access and reset notification" } }
-        let vao: u32 = 0
-        Gl.arrays(1, mut vao)
-        Gl.array(vao)
-        Gl.enable(0x8642)
-        Gl.disable(0x809D)
-    }
-    Renderer { display: d, config, context, compiler, live: Candidate { programs: [], views: [] } }
+    let flags: i32 = 0
+    let strategy: i32 = 0
+    Gl.integer(0x821E, mut flags)
+    Gl.integer(0x8256, mut strategy)
+    if flags & 4 == 0 || strategy != 0x8252 { fail Error { reason: "need robust GL access and reset notification" } }
+    let vao: u32 = 0
+    Gl.arrays(1, mut vao)
+    Gl.array(vao)
+    Gl.enable(0x8642)
+    Gl.disable(0x809D)
+    Renderer { display: d, config, context, compiler, live: Candidate {} }
 }
 
 pub fn Renderer.surface(r: Renderer, window: u64) -> Surface needs { Egl } fails { Error } {
@@ -184,7 +176,6 @@ priv fn terminate(mut r: Renderer) needs { Egl, Gl } {
     if r.display == 0 { return }
     Gl.use_program(0)
     retire_plans(r.live.plans)
-    for program in r.live.programs { Gl.delete_program(program.id) }
     let _ = Egl.current(r.display, 0, 0, 0)
     let _ = Egl.destroy_context(r.display, r.compiler)
     let _ = Egl.destroy_context(r.display, r.context)
@@ -194,7 +185,7 @@ priv fn terminate(mut r: Renderer) needs { Egl, Gl } {
 
 pub fn Renderer.rebuild(mut r: Renderer, display: u64) needs { Egl, Gl } fails { Error } {
     terminate(mut r)
-    r = open(display, true)?
+    r = open(display)?
 }
 
 pub fn Renderer.close(move r: Renderer) needs { Egl, Gl } {

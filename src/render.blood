@@ -1,79 +1,15 @@
 namespace otorama.render
 
 @derive(Copy)
-pub struct Geometry {
-    pub width: i32
-    pub height: i32
-    pub clip_x: i32
-    pub clip_y: i32
-    pub buffer_width: i32
-    pub buffer_height: i32
-    pub scale: f32
-}
-
 pub struct Job {
     priv display: u64
     priv context: u64
-    priv previous: Vec<Program>
 }
 
-pub struct Candidate {
-    pub plans: Vec<Plan> = []
-    priv programs: Vec<Program>
-    priv views: Vec<Binding>
-}
-
-priv struct Binding {
-    program: u64
-    locations: Vec<i32>
-}
-
-@derive(Copy)
-priv struct Uniform { location: i32, kind: u32 }
+pub struct Candidate { pub plans: Vec<Plan> = [] }
 
 priv const FLOAT: u32 = 0x1406
 priv const VEC3: u32 = 0x8B51
-
-priv struct Program {
-    id: u32
-    source: str
-    params: Map<str, Uniform>
-    resolution: i32 = -1
-    clip_offset: i32 = -1
-    buffer_height: i32 = -1
-    scale: i32 = -1
-    bands: i32 = -1
-    peaks: i32 = -1
-    hit: i32 = -1
-    time: i32 = -1
-    dt: i32 = -1
-}
-
-priv fn fragment(source: str) -> str {
-    let text = """
-        #version 300 es
-        #define OTORAMA_VERSION 1
-        #define BANDS ${otorama.spectrum.BANDS}
-        precision highp float;
-        uniform vec2 bands[BANDS], peaks[BANDS];
-        uniform vec2 resolution, clip_offset;
-        uniform float buffer_height, scale, hit, time, dt;
-        out vec4 otorama_color;
-        vec4 paint(vec2 pixel);
-        void main() {
-            vec2 pixel = clip_offset + vec2(gl_FragCoord.x, buffer_height - gl_FragCoord.y);
-            if (any(lessThan(pixel, vec2(0.0))) || any(greaterThanEqual(pixel, resolution))) {
-                otorama_color = vec4(0.0);
-                return;
-            }
-            vec4 ink = clamp(paint(pixel), 0.0, 1.0);
-            otorama_color = vec4(ink.rgb * ink.a, ink.a);
-        }
-        """
-    text.push("\n#line 1\n")
-    text.push(source)
-    text
-}
 
 priv fn compile(kind: u32, path: str, source: std.ffi.CStr, paths: [str]) -> u32 needs { Gl } fails { Error } {
     let shader = Gl.shader(kind)
@@ -91,17 +27,13 @@ priv fn compile(kind: u32, path: str, source: std.ffi.CStr, paths: [str]) -> u32
         let length: i32 = 0
         Gl.shader_log(shader, capacity, mut length, mut data)
         let log = std.text.from_utf8_slice(data[0..length.to_u64()]) ?? "invalid UTF-8 in shader log"
-        if !paths.is_empty() {
-            let reason = "$path: "
-            for line in log.lines() {
-                let colon = line.find(":") ?? 0
-                let i = std.num.parse_u64(line[0..colon]) ?? paths.len()
-                if i < paths.len() { reason.push("${paths[i]}${line[colon..line.len()]}\n") } else { reason.push("$line\n") }
-            }
-            fail Error { reason: reason.trim() }
+        let reason = "$path: "
+        for line in log.lines() {
+            let colon = line.find(":") ?? 0
+            let i = std.num.parse_u64(line[0..colon]) ?? paths.len()
+            if i < paths.len() { reason.push("${paths[i]}${line[colon..line.len()]}\n") } else { reason.push("$line\n") }
         }
-        let reason = if log.starts_with("0:") { "$path${log[1..log.len()]}" } else { "$path: $log" }
-        fail Error { reason: reason.replace("\n0:", "\n$path:").trim() }
+        fail Error { reason: reason.trim() }
     }
     shader
 }
@@ -119,117 +51,13 @@ priv fn check_program(id: u32, key: u32, path: str, stage: str) needs { Gl } fai
     fail Error { reason: "$path: $stage failed: $log" }
 }
 
-priv fn reflect(id: u32, path: str, source: str) -> Program needs { Gl, std.mem.Arena } fails { Error } {
-    let program = Program { id, source: source.clone(), params: Map.new() }
-    let count: i32 = 0
-    let capacity: i32 = 0
-    Gl.program_status(id, 0x8B86, mut count)
-    Gl.program_status(id, 0x8B87, mut capacity)
-    let data: Vec<u8> = Vec.filled(capacity.to_u64(), 0)
-    for i in 0..count.to_u64() {
-        let length: i32 = 0
-        let size: i32 = 0
-        let kind: u32 = 0
-        Gl.active_uniform(id, i.to_u32(), capacity, mut length, mut size, mut kind, mut data)
-        let name = std.text.from_utf8_slice(data[0..length.to_u64()]) catch {
-            std.Malformed { .. } => fail Error { reason: "$path: invalid uniform name" }
-        }
-        let key = std.ffi.CStr.from_str(name) catch {
-            std.Malformed { .. } => fail Error { reason: "$path: NUL in uniform name" }
-        }
-        let location = Gl.uniform(id, key)
-        match name {
-            "resolution" => program.resolution = location
-            "clip_offset" => program.clip_offset = location
-            "buffer_height" => program.buffer_height = location
-            "scale" => program.scale = location
-            "bands[0]" => program.bands = location
-            "peaks[0]" => program.peaks = location
-            "hit" => program.hit = location
-            "time" => program.time = location
-            "dt" => program.dt = location
-            _ => {
-                if location < 0 || size != 1 || (kind != FLOAT && kind != VEC3) || name.contains("[") || name.contains(".") {
-                    fail Error { reason: "$path: expected a float or vec3 uniform for $name" }
-                }
-                program.params.insert(name, Uniform { location, kind })
-            }
-        }
-    }
-    program
-}
-
-priv fn link(path: str, source: str) -> Program needs { Gl } fails { Error } {
-    provide { std.mem.Arena } {
-        let vertex = compile(0x8B31, "fullscreen vertex shader", std.ffi.cstr_static("""
-            #version 300 es
-            void main() {
-                vec2 p = vec2(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0);
-                gl_Position = vec4(p, 0.0, 1.0);
-            }
-            """), [])?
-        defer Gl.delete_shader(vertex)
-        let text = std.ffi.CStr.from_str(fragment(source)) catch {
-            std.Malformed { .. } => fail Error { reason: "$path: NUL in shader source" }
-        }
-        let pixel = compile(0x8B30, path, text, [])?
-        defer Gl.delete_shader(pixel)
-        let id = Gl.program()
-        if id == 0 { fail Error { reason: "$path: glCreateProgram failed" } }
-        errdefer Gl.delete_program(id)
-        Gl.attach(id, vertex)
-        Gl.attach(id, pixel)
-        Gl.link(id)
-        check_program(id, 0x8B82, path, "link")?
-        Gl.detach(id, vertex)
-        Gl.detach(id, pixel)
-        Gl.validate(id)
-        check_program(id, 0x8B83, path, "validation")?
-        reflect(id, path, source)?
-    }
-}
-
-priv fn Program.locations(p: Program, config: otorama.config.View, path: str) -> Vec<i32> fails { Error } {
-    let result = Vec.with_capacity<i32>(config.params.len())
-    for param in config.params {
-        let .Some(slot) = p.params.lookup(param.name) else {
-            fail Error { reason: "$path:${param.line}: ${config.shader} has no active uniform ${param.name}" }
-        }
-        let expected = match param.value {
-            .Float(_) => FLOAT
-            .Rgb(_, _, _) => VEC3
-        }
-        if slot.kind != expected {
-            let kind = if slot.kind == FLOAT { "float" } else { "RGB" }
-            fail Error { reason: "$path:${param.line}: ${config.shader} expects $kind for ${param.name}" }
-        }
-        result.push(slot.location)
-    }
-    if result.len() != p.params.len() {
-        for key in p.params.keys_view() {
-            if !config.params.any({ param => param.name == key }) {
-                fail Error { reason: "$path:${config.line}: ${config.name} needs parameter $key for ${config.shader}" }
-            }
-        }
-    }
-    result
-}
-
-priv fn retire(programs: Vec<Program>, keep: Vec<Program>) needs { Gl } {
-    for program in programs {
-        if !keep.any({ other => other.id == program.id }) { Gl.delete_program(program.id) }
-    }
-}
-
-pub fn Renderer.job(r: Renderer) -> Job {
-    Job { display: r.display, context: r.compiler, previous: r.live.programs.clone() }
-}
+pub fn Renderer.job(r: Renderer) -> Job { Job { display: r.display, context: r.compiler } }
 
 priv struct Current { api: u32, display: u64, target: u64, context: u64 }
 
-priv fn enter(job: Job, requested: u32) -> Current needs { Egl } fails { Error } {
+priv fn enter(job: Job) -> Current needs { Egl } fails { Error } {
     let api = Egl.api()
-    if Egl.bind(requested) == 0 { fail egl_error("eglBindAPI(compiler)") }
+    if Egl.bind(0x30A2) == 0 { fail egl_error("eglBindAPI(compiler)") }
     errdefer { let _ = Egl.bind(api) }
     let context = Egl.current_context()
     let target = Egl.current_surface(0x3059)
@@ -242,85 +70,25 @@ priv fn restore(c: Current) needs { Egl } fails { Error } {
     bind(c.display, c.target, c.context)?
 }
 
-pub fn Job.prepare(move job: Job, views: Vec<otorama.config.View>, path: str) -> Candidate needs { Egl, Gl } fails { Error } {
-    if views.is_empty() { return Candidate { programs: [], views: [] } }
-    let prior = enter(job, if views[0].look.is_some() { 0x30A2 } else { 0x30A0 })?
+pub fn Job.prepare(job: Job, mut scene: otorama.config.Scene) -> Candidate needs { Egl, Gl } fails { Error } {
+    let prior = enter(job)?
     defer restore(prior)?
-    let next = Candidate { programs: [], views: [] }
-    errdefer retire(next.programs, job.previous)
+    let next = Candidate {}
     errdefer retire_plans(next.plans)
-    let compiled = false
-    for config in views {
-        if config.look is .Some(look) {
-            next.plans.push(prepare_look(look, config.params) catch { e => fail Error.at(move e, look.path) })
-            compiled = true
-            continue
-        }
-        let index = if next.programs.find_index({ p => p.source == config.source }) is .Some(i) {
-            i
-        } else {
-            if job.previous.find({ p => p.source == config.source }) is .Some(program) {
-                next.programs.push(move program)
-            } else {
-                next.programs.push(link(config.shader, config.source)?)
-                compiled = true
-            }
-            next.programs.len() - 1
-        }
-        let locations = next.programs[index].locations(config, path)?
-        next.views.push(Binding { program: index, locations })
+    for look in mut scene.looks {
+        let plan = prepare_look(mut look, scene.light) catch { e => fail Error.at(move e, look.path) }
+        next.plans.push(move plan)
     }
-    if compiled { Gl.finish() }
+    Gl.finish()
     next
 }
 
 pub fn Renderer.commit(mut r: Renderer, move next: Candidate) needs { Gl } {
     Gl.use_program(0)
     retire_plans(r.live.plans)
-    retire(r.live.programs, next.programs)
     r.live = move next
 }
 
-pub fn Renderer.discard(r: Renderer, move next: Candidate) needs { Gl } {
+pub fn Candidate.discard(move next: Candidate) needs { Gl } {
     retire_plans(next.plans)
-    retire(next.programs, r.live.programs)
-}
-
-pub fn Renderer.uses_peaks(r: Renderer, index: u64) -> bool {
-    r.live.programs[r.live.views[index].program].peaks >= 0
-}
-
-pub fn Renderer.draw(
-    r: Renderer, surface: Surface, index: u64, geometry: Geometry,
-    view_config: otorama.config.View, bands: [f32], peaks: [f32], hit: f32, time: f32, dt: f32,
-) needs { Egl, Gl } fails { Error } {
-    if bands.len() != 2 * otorama.spectrum.BANDS || peaks.len() != bands.len() {
-        fail Error { reason: "expected ${otorama.spectrum.BANDS} stereo bands and peaks" }
-    }
-    let binding = r.live.views[index]
-    let program = r.live.programs[binding.program]
-    bind(r.display, surface.handle, r.context)?
-    Gl.viewport(0, 0, geometry.buffer_width, geometry.buffer_height)
-    Gl.use_program(program.id)
-    if program.resolution >= 0 { Gl.pair(program.resolution, geometry.width.to_f32(), geometry.height.to_f32()) }
-    if program.clip_offset >= 0 { Gl.pair(program.clip_offset, geometry.clip_x.to_f32(), geometry.clip_y.to_f32()) }
-    if program.buffer_height >= 0 { Gl.scalar(program.buffer_height, geometry.buffer_height.to_f32()) }
-    if program.scale >= 0 { Gl.scalar(program.scale, geometry.scale) }
-    if program.time >= 0 { Gl.scalar(program.time, time) }
-    if program.dt >= 0 { Gl.scalar(program.dt, dt) }
-    if program.hit >= 0 { Gl.scalar(program.hit, hit) }
-    if program.bands >= 0 { Gl.stereo(program.bands, otorama.spectrum.BANDS.to_i32(), bands) }
-    if program.peaks >= 0 { Gl.stereo(program.peaks, otorama.spectrum.BANDS.to_i32(), peaks) }
-    for i in 0..binding.locations.len() {
-        let location = binding.locations[i]
-        match view_config.params[i].value {
-            .Float(value) => Gl.scalar(location, value)
-            .Rgb(red, green, blue) => Gl.rgb(location, red, green, blue)
-        }
-    }
-    Gl.clear(0x4000)
-    Gl.draw(0x0004, 0, 3)
-    let error = Gl.error()
-    if error != 0 { fail Error { reason: "${view_config.shader}: draw failed: GL error $error" } }
-    if Egl.swap(r.display, surface.handle) == 0 { fail egl_error("eglSwapBuffers") }
 }

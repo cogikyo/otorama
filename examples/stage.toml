@@ -1,5 +1,0 @@
-version = 2
-
-[[stage]]
-name = "desk"
-look = "line"

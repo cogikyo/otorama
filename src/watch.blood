@@ -126,27 +126,18 @@ priv fn shader_error(path: str, bytes: [u8], at: u64) -> Error {
     Error { message: "$path:$line: expected UTF-8 shader text without NUL" }
 }
 
-pub fn Watch.initial(mut w: Watch, path: str) -> Scene needs { std.sys.Fs } fails { Error } {
-    let (doc, _) = document(path, read_file(mut w, path)?)?
-    Scene { stages: doc.get_int("version") == .Some(2), delays: Map.new(), views: [] }
+pub fn Watch.exists(mut w: Watch, path: str) -> bool needs { std.sys.Fs } fails { Error } {
+    w.track(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return false
+        std.sys.IoError { kind, .. } => fail Error { message: "$path: $kind" }
+        _ => ?
+    }
+    true
 }
 
-pub fn Watch.load(mut w: Watch, path: str) -> Scene needs { Files } fails { Error } {
-    let scene = load_scene(mut w, path)?
-    if scene.stages { return move scene }
-    let shaders: Map<str, str> = Map.new()
-    let total: u64 = 0
-    for v in mut scene.views {
-        if shaders.lookup(v.shader) is .Some(source) {
-            v.source = source
-        } else {
-            let data = read_file(mut w, v.shader)?
-            v.source = data.to_str() catch { std.Malformed { at } => fail shader_error(v.shader, data, at) }
-            if v.source.contains("\0") { fail shader_error(v.shader, data, v.source.find("\0") ?? 0) }
-            shaders.insert(v.shader.clone(), v.source.clone())
-        }
-        total += v.source.len()
-        if total > 16_777_216 { fail Error { message: "$path:${v.line}: expected at most 16 MiB of shader text across all views" } }
-    }
-    scene
+pub fn Watch.header(mut w: Watch, path: str) -> str needs { std.sys.Fs } fails { Error } {
+    let data = read_file(mut w, path)?
+    let code = data.to_str() catch { std.Malformed { at } => fail shader_error(path, data, at) }
+    if code.contains("\0") { fail shader_error(path, data, code.find("\0") ?? 0) }
+    code
 }

@@ -6,6 +6,9 @@ pub enum Command {
     Hide
     Show
     Reload
+    Looks
+    Look(str)
+    Delay { sink: str, ms: u64 }
     Set { name: str, param: str, value: otorama.config.Value }
 }
 
@@ -18,7 +21,7 @@ priv const REPLY_NS: u64 = 10_000_000_000
 priv const HIDE_NS: u64 = 440_000_000
 priv const START_NS: u64 = 60_000_000
 priv const MAX_PACKET: u64 = 4096
-priv const USAGE: str = "expected: otorama ctl hide|show|reload|set VIEW PARAM VALUE"
+pub const USAGE: str = "otorama ctl hide|show|reload|looks|look NAME|delay [SINK] MS|set LOOK PARAM VALUE"
 
 @repr(C)
 priv struct Address { family: u16 = 1, path: [u8; 108] = [0; 108] }
@@ -201,10 +204,28 @@ pub fn Server.close(move s: Server) needs { Unix } {
     }
 }
 
-priv fn finish(move fd: std.os.Fd, error: str) needs { std.os.Libc } {
-    let reply = if error.is_empty() { "ok" } else { "error ${error[0..error.floor_char_boundary(std.num.min(error.len(), MAX_PACKET - 6))]}" }
+priv fn send(move fd: std.os.Fd, reply: str) needs { std.os.Libc } {
     let _ = std.os.send(fd, reply) ?? 0
     std.os.close_quiet(move fd)
+}
+
+priv fn finish(move fd: std.os.Fd, error: str) needs { std.os.Libc } {
+    let reply = if error.is_empty() { "ok" } else { "error ${error[0..error.floor_char_boundary(std.num.min(error.len(), MAX_PACKET - 6))]}" }
+    send(move fd, reply)
+}
+
+pub fn Server.list(mut s: Server, id: u64, names: str) needs { Unix } {
+    if names.len() + 4 > MAX_PACKET {
+        s.reply(id, "look list exceeds 4096 bytes")
+        return
+    }
+    for p in mut s.peers {
+        if p.fd >= 0 && p.id == id {
+            send(std.os.from_raw(p.fd), "ok\n$names\n")
+            p = Peer {}
+            return
+        }
+    }
 }
 
 pub fn Server.reply(mut s: Server, id: u64, error: str) needs { Unix } {
@@ -245,8 +266,15 @@ priv fn command(args: [str]) -> Command fails { Error } {
             "hide" => return .Hide
             "show" => return .Show
             "reload" => return .Reload
+            "looks" => return .Looks
             _ => fail Error { message: USAGE }
         }
+    }
+    if args.len() == 2 && args[0] == "look" && !args[1].is_empty() { return .Look(args[1].clone()) }
+    if (args.len() == 2 || args.len() == 3) && args[0] == "delay" {
+        let ms = std.num.parse_u64(args[args.len() - 1]) ?? 751
+        if ms > 750 { fail Error { message: "expected whole milliseconds in 0..750" } }
+        return .Delay { sink: if args.len() == 2 { "" } else { args[1].clone() }, ms }
     }
     if args.len() != 4 || args[0] != "set" || args[1].is_empty() || args[2].is_empty() {
         fail Error { message: USAGE }
@@ -307,7 +335,7 @@ pub fn Server.next(mut s: Server, now_ns: u64) -> Option<Request> needs { Unix }
     .None
 }
 
-pub fn ctl(args: [str]) needs { Unix, std.sys.Env } fails { Error } {
+pub fn ctl(args: [str]) needs { Unix, std.sys.Env, std.sys.Stdio } fails { Error, std.sys.IoError } {
     let hide = command(args)? is .Hide
     let deadline = std.perf.now_ns() + if hide { HIDE_NS } else { REPLY_NS }
     let packet = ""
@@ -338,6 +366,10 @@ pub fn ctl(args: [str]) needs { Unix, std.sys.Env } fails { Error } {
     }
     let reply = receive(fd)?
     if reply == "ok" { return }
+    if reply.starts_with("ok\n") && args[0] == "looks" {
+        std.sys.Stdio.write_out(reply[3..reply.len()])?
+        return
+    }
     if reply.starts_with("error ") { fail Error { message: reply[6..reply.len()].clone() } }
     fail Error { message: "unexpected otorama control reply" }
 }

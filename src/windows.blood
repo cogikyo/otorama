@@ -20,6 +20,7 @@ priv struct Client {
     mapped: bool
     hidden: bool
     visible: bool
+    floating: bool
     pinned: bool
     workspace: Workspace
     at: Vec<i32>
@@ -33,6 +34,7 @@ priv struct Window {
     start: [f32; 4]
     goal: [f32; 4]
     changed: u64
+    floating: bool
     visible: bool
     focus: bool
 }
@@ -152,12 +154,16 @@ priv fn snapshot(mut d: Desk, now: u64) fails { std.json.Bad } {
                 prev.goal = goal
                 prev.changed = now
                 d.rapid = now + 150000000
+            } else if !prev.visible && visible {
+                prev.start = goal
+                prev.changed = now
             }
             move prev
         } else {
             d.serial = d.serial % 16777215 + 1
-            Window { key: c.stableId.clone(), id: d.serial, start: goal, goal, changed: 0, visible, focus: false }
+            Window { key: c.stableId.clone(), id: d.serial, start: goal, goal, changed: now, visible, floating: c.floating, focus: false }
         }
+        w.floating = c.floating
         w.visible = visible
         w.focus = c.focusHistoryID == 0
         windows.push(move w)
@@ -211,7 +217,7 @@ priv fn receive_windows(mut d: Desk, mut poll: std.sys.Poller, token: std.sys.To
 }
 
 @derive(Copy)
-priv struct Rect { id: u32, rank: f32, focus: f32, box: [f32; 4] }
+priv struct Rect { id: u32, rank: f32, focus: f32, opacity: f32, box: [f32; 4] }
 
 priv fn hints(d: Desk, mode: Mode, now: u64) -> otorama.render.Windows {
     let out = otorama.render.Windows {}
@@ -231,7 +237,9 @@ priv fn hints(d: Desk, mode: Mode, now: u64) -> otorama.render.Windows {
         if right <= left || bottom <= top { continue }
         let box = [left, 1.0 - bottom, right - left, bottom - top]
         let focus: f32 = if window.focus { 1.0 } else { 0.0 }
-        let item = Rect { id: window.id, rank: 2.0 * focus + box[2] * box[3], focus, box }
+        let age = now.saturating_sub(window.changed)
+        let opacity = std.f32.clamp(age.saturating_sub(300000000).to_f32() / 80000000.0, 0.05, if window.floating { 0.4 } else { 1.0 })
+        let item = Rect { id: window.id, rank: 2.0 * focus + box[2] * box[3], focus, opacity, box }
         chosen.insert_top_k(item, 16) { a, b => a.rank > b.rank || (a.rank == b.rank && a.id < b.id) }
     }
     chosen.sort_by { a, b => if a.id < b.id { .Less } else if a.id > b.id { .Greater } else { .Equal } }
@@ -239,7 +247,7 @@ priv fn hints(d: Desk, mode: Mode, now: u64) -> otorama.render.Windows {
     for i in 0..chosen.len() {
         for j in 0..4 { out.boxes[i * 4 + j] = chosen[i].box[j] }
         out.info[i * 3] = chosen[i].id.to_f32()
-        out.info[i * 3 + 1] = 1.0
+        out.info[i * 3 + 1] = chosen[i].opacity
         out.info[i * 3 + 2] = chosen[i].focus
     }
     out

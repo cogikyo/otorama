@@ -39,7 +39,9 @@ pub struct Pass {
 }
 
 pub struct Look {
+    pub id: str
     pub path: str
+    pub params: Vec<Param> = []
     pub hz: u64 = 60
     pub settle: u64 = 0
     pub keep: bool = false
@@ -50,15 +52,13 @@ pub struct Look {
     pub passes: Vec<Pass> = []
 }
 
-pub fn View.compatible(v: View, other: View) -> bool {
-    let .Some(a) = v.look else { return false }
-    let .Some(b) = other.look else { return false }
+pub fn Look.compatible(a: Look, b: Look) -> bool {
     if a.path != b.path || a.scale != b.scale || a.hz != b.hz || (a.glow < 0.0) != (b.glow < 0.0) ||
         a.textures != b.textures || a.buffers != b.buffers || a.passes.len() != b.passes.len() ||
-        v.params.len() != other.params.len() { return false }
-    for i in 0..v.params.len() {
-        let p = v.params[i]
-        let q = other.params[i]
+        a.params.len() != b.params.len() { return false }
+    for i in 0..a.params.len() {
+        let p = a.params[i]
+        let q = b.params[i]
         if p.name != q.name || (p.value is .Float(_)) != (q.value is .Float(_)) { return false }
     }
     for i in 0..a.passes.len() {
@@ -94,7 +94,7 @@ priv fn texture(mut f: Folder, mut w: Watch, src: Source, name: str, value: toml
     let key = "textures.$name"
     if text(value) is .Some(path) && path.ends_with(".png") {
         let data = f.read(mut w, path, 67108864)?
-        decode_png(mut t, move data, "${f.root}/$path", mut f.decoded)?
+        decode_png(mut t, mut data, "${f.root}/$path", mut f.decoded)?
         return move t
     }
     let .Table { entries } = value else { fail src.error(key, "expected texture table or .png") }
@@ -203,20 +203,21 @@ priv fn parse_pass(mut f: Folder, mut w: Watch, look: Look, src: Source, key: st
     move p
 }
 
-priv fn manifest(mut w: Watch, root: str, mut v: View, scene: str) -> Look needs { Files } fails { Error } {
-    let f = Folder { root: root.clone(), files: Set.new(), sources: Map.new(), header: "$INPUTS\n" }
+priv fn manifest(mut w: Watch, move f: Folder, id: str, overrides: Vec<Param>, scene: str) -> Look needs { Files } fails { Error } {
     let data = f.read(mut w,"look.toml", 65536)?
-    let path = "$root/look.toml"
+    let path = "${f.root}/look.toml"
     let doc = toml.parse_bytes_with(data, .V1_0) catch { toml.Error { line, col, msg, .. } => fail Error { message: "$path:$line:$col: $msg" } }
     let src = locations(path, data) catch { toml.Error { line, msg, .. } => fail Error { message: "$path:$line: $msg" } }
-    let look = Look { path }
+    let look = Look { id: id.clone(), path }
     let .Table { entries } = doc else { fail src.error("", "expected look table") }
     let names: Set<str> = Set.new()
-    let reserved = "$INPUTS uDetail uHit stage DrawCounts uInstances lin enc oklab unlab blend"
-    for name in reserved.replace(","," ").replace(";"," ").replace("["," ").replace("\n"," ").split(" ") {
+    for name in ["stage", "DrawCounts", "uInstances", "OTORAMA_COMPUTE", "OTORAMA_DRAW",
+                 "heard", "lin", "enc", "oklab", "unlab", "blend", "curve", "gradient"] {
         let _ = names.insert(name.clone())
     }
-    let overrides = std.mem.take(mut v.params)
+    for name in f.header.replace(","," ").replace(";"," ").replace("["," ").replace("\n"," ").split(" ") {
+        if name.starts_with("u") { let _ = names.insert(name.clone()) }
+    }
     for e in entries {
         match e.key {
             "hz" => {
@@ -257,6 +258,10 @@ priv fn manifest(mut w: Watch, root: str, mut v: View, scene: str) -> Look needs
                     } else if e.key == "buffers" {
                         if look.buffers.len() >= 7 { fail src.error(k,"at most 7 buffers") }
                         let b = Buffer { name: name.clone(), bytes: 0 }
+                        if text(field.value) == .Some("auto") {
+                            look.buffers.push(move b)
+                            continue
+                        }
                         if text(field.value) is .Some(file) && file.ends_with(".bin") {
                             b.data = f.read(mut w, file, 33554432)?
                             b.bytes = b.data.len()
@@ -267,7 +272,7 @@ priv fn manifest(mut w: Watch, root: str, mut v: View, scene: str) -> Look needs
                 }
                 if e.key == "params" {
                     if fields.len() > 64 { fail src.error(e.key,"at most 64 parameters") }
-                    v.params = params(src,"params", e.value, Map.new())?
+                    look.params = params(src,"params", e.value, Map.new())?
                 }
             }
             "step" | "init" | "draw" => continue
@@ -275,14 +280,15 @@ priv fn manifest(mut w: Watch, root: str, mut v: View, scene: str) -> Look needs
         }
     }
     if doc.get("settle_s").is_none() { fail src.error("settle_s","required") }
-    for p in mut v.params {
+    f.header.push("\n")
+    for p in look.params {
         let ty = if p.value is .Float(_) { "float" } else { "vec3" }
         f.header.push("uniform $ty ${p.name};\n")
     }
     for param in overrides {
-        let .Some(i) = v.params.find_index({ p => p.name == param.name }) else { fail Error { message: "$scene:${param.line}: unknown override ${param.name}" } }
-        if (param.value is .Float(_)) != (v.params[i].value is .Float(_)) { fail Error { message: "$scene:${param.line}: override type mismatch for ${param.name}" } }
-        v.params[i].value = param.value
+        let .Some(i) = look.params.find_index({ p => p.name == param.name }) else { fail Error { message: "$scene:${param.line}: unknown override $id.${param.name}" } }
+        if (param.value is .Float(_)) != (look.params[i].value is .Float(_)) { fail Error { message: "$scene:${param.line}: override type mismatch for $id.${param.name}" } }
+        look.params[i].value = param.value
     }
     let lists: [str; 3] = ["init","step","draw"]
     for list in lists {
@@ -302,26 +308,4 @@ priv fn manifest(mut w: Watch, root: str, mut v: View, scene: str) -> Look needs
     let stage = look.textures.len()
     if look.passes.len() > 32 || !look.passes.any({ p => p.target.contains(stage) }) { fail src.error("draw","expected stage output within 32 passes") }
     move look
-}
-
-priv fn stage(mut w: Watch, src: Source, key: str, value: toml.Value, colors: Map<str,Value>) -> View needs { Files } fails { Error } {
-    let .Table { entries } = value else { fail src.error(key,"expected [[stage]]") }
-    let v = View { name:"", width: 0, height: 0, settings: otorama.spectrum.Settings {}, shader:"", source:"", params: [], line: src.at(key) }
-    let id = ""
-    for e in entries {
-        let k = "$key.${e.key}"
-        match e.key {
-            "name" => v.name = text(e.value) ?? ""
-            "output" => v.output = text(e.value) ?? fail src.error(k,"expected output name")
-            "look" => id = text(e.value) ?? ""
-            "params" => v.params = params(src, k, e.value, colors)?
-            _ => fail src.error(k,"unknown stage setting")
-        }
-    }
-    if id.is_empty() || id == "." || id == ".." || id.contains("/") || v.name.is_empty() { fail src.error(key,"expected name and look folder id") }
-    let base = std.path.join(std.path.parent(src.path) ?? ".", "looks")
-    w.add(base, id)?
-    let look = manifest(mut w, std.path.join(base, id), mut v, src.path)?
-    v.look = .Some(move look)
-    move v
 }

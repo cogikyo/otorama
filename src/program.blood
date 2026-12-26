@@ -129,7 +129,7 @@ priv fn member_size(ty: i32, stride: i32, row_major: bool) -> u64 {
     (vectors - 1) * stride.to_u64() + lanes * (if ty >= 0x8F46 { 8 } else { 4 })
 }
 
-priv fn storage(k: Kernel, look: otorama.config.Look, pass: otorama.config.Pass, mut layouts: Vec<Vec<str>>) needs { Gl } fails { Error } {
+priv fn storage(k: Kernel, look: otorama.config.Look, pass: otorama.config.Pass, mut layouts: Vec<Vec<str>>, mut sizes: Vec<u64>) needs { Gl } fails { Error } {
     let blocks: Vec<u64> = []
     for i in 0..resources(k.id, 0x92E6) {
         let name = resource_name(k.id, 0x92E6, i)?
@@ -151,11 +151,13 @@ priv fn storage(k: Kernel, look: otorama.config.Look, pass: otorama.config.Pass,
         for j in 1..9 { field.push("${p[j]},") }
         fields[index].push(move field)
         if p[3] == 0 || p[7] == 0 {
+            if look.buffers[binding].bytes == 0 { fail Error { reason:"${look.buffers[binding].name} has an unsized array; specify bytes" } }
             tails[index] = std.num.min(tails[index], p[2].to_u64())
             continue
         }
         let end = p[2].to_u64() + (p[3] - 1).to_u64() * p[4].to_u64() + (p[7] - 1).to_u64() * p[8].to_u64() + member_size(p[1], p[5], p[6] != 0)
-        if end > look.buffers[binding].bytes { fail Error { reason:"${look.buffers[binding].name} exceeds declared storage ($end bytes required)" } }
+        sizes[binding] = std.num.max(sizes[binding], end)
+        if look.buffers[binding].bytes != 0 && end > look.buffers[binding].bytes { fail Error { reason:"${look.buffers[binding].name} exceeds declared storage ($end bytes required)" } }
     }
     for i in 0..blocks.len() {
         let b = blocks[i]
@@ -173,7 +175,7 @@ priv fn limit(key: u32) -> u32 needs { Gl } {
     n.to_u32()
 }
 
-priv fn kernel(pass: otorama.config.Pass, look: otorama.config.Look, params: Vec<otorama.config.Param>, mut work: u64, mut layouts: Vec<Vec<str>>) -> Kernel needs { Gl } fails { Error } {
+priv fn kernel(pass: otorama.config.Pass, look: otorama.config.Look, mut work: u64, mut layouts: Vec<Vec<str>>, mut sizes: Vec<u64>) -> Kernel needs { Gl } fails { Error } {
     let id = program(pass.label, pass.first.code, pass.frag.code, pass.first.paths, pass.frag.paths)?
     errdefer Gl.delete_program(id)
     let k = Kernel { id }
@@ -201,7 +203,7 @@ priv fn kernel(pass: otorama.config.Pass, look: otorama.config.Look, params: Vec
     }
     if work > 8388608 { fail Error { reason:"frame work limit exceeded" } }
     if resources(id, 0x92E2) != 0 || resources(id, 0x92C0) != 0 { fail Error { reason:"unexpected uniform or atomic counter block" } }
-    storage(k, look, pass, mut layouts)?
+    storage(k, look, pass, mut layouts, mut sizes)?
     Gl.use_program(id)
     defer Gl.use_program(0)
     let unit: u32 = 0
@@ -232,8 +234,8 @@ priv fn kernel(pass: otorama.config.Pass, look: otorama.config.Look, params: Vec
             "uWindowInfo[0]" if p[1] <= 16 => (.Info, VEC3)
             "uAlbum[0]" if p[1] <= 5 => (.Album, VEC3)
             _ => {
-                if params.find_index({ param => param.name == name }) is .Some(n) {
-                    (.Param(n), if params[n].value is .Float(_) { FLOAT } else { VEC3 })
+                if look.params.find_index({ param => param.name == name }) is .Some(n) {
+                    (.Param(n), if look.params[n].value is .Float(_) { FLOAT } else { VEC3 })
                 } else if look.textures.find_index({ t => t.name == name }) is .Some(n) {
                     let fmt = look.textures[n].format
                     if pass.target.contains(n) { fail Error { reason:"cannot sample target $name" } }
@@ -283,16 +285,13 @@ priv fn kernel(pass: otorama.config.Pass, look: otorama.config.Look, params: Vec
     move k
 }
 
-priv fn prepare_look(look: otorama.config.Look, params: Vec<otorama.config.Param>) -> Plan needs { Gl } fails { Error } {
+priv fn prepare_look(mut look: otorama.config.Look, light: str) -> Plan needs { Gl } fails { Error } {
     let plan = Plan { layouts: Vec.filled(look.buffers.len(), []) }
     errdefer retire_plan(plan)
-    let max_bytes = limit(0x90DE).to_u64()
-    for b in look.buffers {
-        if b.bytes > max_bytes { fail Error { reason:"${look.path}:1: ${b.name} exceeds device storage block limit ($max_bytes bytes)" } }
-    }
+    let sizes = Vec.filled<u64>(look.buffers.len(), 0)
     let work: u64 = 0
     for p in look.passes {
-        let k = kernel(p, look, params, mut work, mut plan.layouts) catch {
+        let k = kernel(p, look, mut work, mut plan.layouts, mut sizes) catch {
             e => {
                 if e.reason.starts_with(p.label) { fail e }
                 fail Error { reason:"${p.label}: ${e.reason}", lost: e.lost }
@@ -306,6 +305,13 @@ priv fn prepare_look(look: otorama.config.Look, params: Vec<otorama.config.Param
         }
         plan.kernels.push(move k)
         if p.indirect >= 0 && plan.indirect == 0 { plan.indirect = program("indirect", COMMAND,"", [], [])? }
+    }
+    let max_bytes = std.num.min(33554432, limit(0x90DE).to_u64())
+    for i in 0..look.buffers.len() {
+        if look.buffers[i].bytes == 0 { look.buffers[i].bytes = sizes[i] }
+        let b = look.buffers[i]
+        if b.bytes == 0 { fail Error { reason:"${look.path}:1: ${b.name} has no active fixed fields" } }
+        if b.bytes > max_bytes { fail Error { reason:"${look.path}:1: ${b.name} exceeds storage block limit ($max_bytes bytes)" } }
     }
     if plan.indirect != 0 {
         let spec: [i32; 96] = [0; 96]
@@ -324,7 +330,7 @@ priv fn prepare_look(look: otorama.config.Look, params: Vec<otorama.config.Param
         plan.down = program("down", QUAD, DOWN, [], [])?
         plan.up = program("up", QUAD, UP, [], [])?
     }
-    plan.grade = program("grade", QUAD, grade(), [], [])?
+    plan.grade = program("grade", QUAD, grade(light), [], [])?
     check_gl(look.path)?
     move plan
 }

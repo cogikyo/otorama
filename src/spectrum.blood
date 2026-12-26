@@ -137,7 +137,6 @@ priv struct Frame {
     block_ms: f32 = 0.0
     hit: f32 = 0.0
     spectrum: bool = false
-    correction: f32 = 0.0
     db: Vec<f32>
 }
 
@@ -156,7 +155,6 @@ pub struct Engine {
     priv settle: u64 = 0
     priv peak: f32 = 0.0
     priv fired: bool = false
-    priv correction: f32 = 0.0
 }
 
 pub fn Engine.new() -> Engine {
@@ -202,7 +200,6 @@ pub fn Engine.reset(mut e: Engine) {
     e.count = 0
     e.end_ns = 0
     e.baseline = 0.0
-    e.correction = 0.0
     e.clear_input()
 }
 
@@ -239,12 +236,6 @@ priv fn Engine.record(mut e: Engine, at: u64, block_ms: f32, impulse: f32, spect
         }
         hit = std.f32.max(hit, e.onset(peak_db))
         if peak_db < -120.0 && hit == 0.0 { return }
-        if e.peak > 0.0 && peak_db > -60.0 {
-            let target = std.f32.min(24.0, -20.0 - peak_db)
-            let step = 6.0206 * 1000.0 * HOP.to_f32() / RATE.to_f32()
-            e.correction += std.f32.clamp(target - e.correction, -step / 600.0, step / 11000.0)
-        }
-        e.history[slot].correction = e.correction
         std.mem.swap(mut e.fft.levels, mut e.history[slot].db)
     }
     if hit > 0.0 { e.settle = ONSET_HOLD }
@@ -313,14 +304,4 @@ pub fn Engine.push(mut e: Engine, pcm: [f32], end_ns: u64) {
 
 priv fn oldest(e: Engine) -> u64 {
     e.count.saturating_sub(HISTORY)
-}
-
-pub fn Engine.next(e: Engine, cutoff_ns: u64) -> Option<u64> {
-    let lo = oldest(e)
-    let hi = e.count
-    while lo < hi {
-        let mid = lo + (hi - lo) / 2
-        if e.history[mid % HISTORY].at <= cutoff_ns { lo = mid + 1 } else { hi = mid }
-    }
-    if lo < e.count { .Some(e.history[lo % HISTORY].at) } else { .None }
 }

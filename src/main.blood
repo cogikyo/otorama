@@ -1,6 +1,6 @@
 namespace otorama
 
-priv const USAGE: str = "usage: otorama [--config PATH] [--hidden]\n       otorama ctl hide|show|reload|set VIEW PARAM VALUE"
+priv const USAGE: str = "usage: otorama [--config PATH] [--hidden]\n       ${otorama.control.USAGE}"
 
 priv fn config_path() -> str needs { std.sys.Env } fails { DisplayError } {
     if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(dir) && dir.starts_with("/") {
@@ -35,7 +35,11 @@ priv fn cli(args: [str]) needs { Platform, std.sys.Env, std.tasks.Tasks } fails 
         }
         i += 1
     }
-    run(path ?? config_path()?, hidden)?
+    let exe = std.sys.Fs.read_link("/proc/self/exe")?
+    let dir = std.path.parent(exe) ?? "."
+    let data = if std.sys.Fs.exists("$dir/examples/lab.glsl")? { "$dir/examples" } else { "$dir/../share/otorama" }
+    let library = otorama.config.Library { optional: path.is_none(), scene: path ?? config_path()?, data }
+    run(library, hidden)?
 }
 
 pub fn main() -> u8 {

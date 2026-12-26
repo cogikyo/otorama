@@ -32,14 +32,16 @@ priv const UP: str = """
     }
     """
 
-priv fn grade() -> str {
+priv fn grade(light: str) -> str {
     """
     #version 430
-    ${otorama.config.LIGHT}
+    $light
     in vec2 uv;
     layout(binding=0) uniform sampler2D src;
     layout(binding=1) uniform sampler2D bloom;
+    layout(binding=2) uniform sampler2D previous;
     layout(location=0) uniform float gain;
+    layout(location=1) uniform float weight;
     out vec4 color;
     float noise(uvec2 p) {
         uint n = p.x * 1973u + p.y * 9277u;
@@ -47,16 +49,20 @@ priv fn grade() -> str {
         n = n * (n * n * 15731u + 789221u) + 1376312589u;
         return float(n & 0x7fffffffu) / 2147483647.;
     }
-    void main() {
+    vec4 finish() {
         vec4 layer = texture(src,uv);
-        if (gain < 0.) { color = layer; return; }
+        if (gain < 0.) return layer;
         vec3 light = max(layer.rgb,0.);
         if (gain > 0.) light += texture(bloom,uv).rgb * gain;
         float m = max(light.r,max(light.g,light.b));
         vec3 c = mix(light/(1.+m),vec3(m/(1.+m)),.6*smoothstep(1.5,8.,m));
         uvec2 px = uvec2(gl_FragCoord.xy);
         float grain = noise(px) + noise(px+911u) - 1.;
-        color = vec4(enc(c) + (m > 0. ? grain/255. : 0.),layer.a);
+        return vec4(enc(c) + (m > 0. ? grain/255. : 0.),layer.a);
+    }
+    void main() {
+        color = finish();
+        if (weight < 1.) color = mix(texture(previous,uv),clamp(color,0.,1.),weight);
     }
     """
 }
