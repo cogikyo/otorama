@@ -18,7 +18,7 @@ pub struct Job {
 }
 
 pub struct Candidate {
-    priv plans: Vec<Plan> = []
+    pub plans: Vec<Plan> = []
     priv programs: Vec<Program>
     priv views: Vec<Binding>
 }
@@ -225,22 +225,34 @@ pub fn Renderer.job(r: Renderer) -> Job {
     Job { display: r.display, context: r.compiler, previous: r.live.programs.clone() }
 }
 
-pub fn Job.prepare(move job: Job, views: Vec<otorama.config.View>, path: str) -> Candidate needs { Egl, Gl } fails { Error } {
-    if views.is_empty() { return Candidate { programs: [], views: [] } }
+priv struct Current { api: u32, display: u64, target: u64, context: u64 }
+
+priv fn enter(job: Job, requested: u32) -> Current needs { Egl } fails { Error } {
     let api = Egl.api()
-    if Egl.bind(if views[0].look.is_some() { 0x30A2 } else { 0x30A0 }) == 0 { fail egl_error("eglBindAPI(compiler)") }
-    defer { let _ = Egl.bind(api) }
+    if Egl.bind(requested) == 0 { fail egl_error("eglBindAPI(compiler)") }
+    errdefer { let _ = Egl.bind(api) }
     let context = Egl.current_context()
     let target = Egl.current_surface(0x3059)
     bind(job.display, 0, job.context)?
-    defer bind(job.display, target, context)?
+    Current { api, display: job.display, target, context }
+}
+
+priv fn restore(c: Current) needs { Egl } fails { Error } {
+    defer { let _ = Egl.bind(c.api) }
+    bind(c.display, c.target, c.context)?
+}
+
+pub fn Job.prepare(move job: Job, views: Vec<otorama.config.View>, path: str) -> Candidate needs { Egl, Gl } fails { Error } {
+    if views.is_empty() { return Candidate { programs: [], views: [] } }
+    let prior = enter(job, if views[0].look.is_some() { 0x30A2 } else { 0x30A0 })?
+    defer restore(prior)?
     let next = Candidate { programs: [], views: [] }
     errdefer retire(next.programs, job.previous)
     errdefer retire_plans(next.plans)
     let compiled = false
     for config in views {
         if config.look is .Some(look) {
-            next.plans.push(prepare_look(look, config.params)?)
+            next.plans.push(prepare_look(look, config.params) catch { e => fail Error.at(move e, look.path) })
             compiled = true
             continue
         }

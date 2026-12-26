@@ -59,6 +59,7 @@ pub shareable extern service Gl {
     fn equation(mode: u32) = "glBlendEquation"
     fn int_uniform(location: i32, value: i32) = "glUniform1i"
     fn triples(location: i32, count: i32, @ptr values: [f32]) = "glUniform3fv"
+    fn specs(location: i32, count: i32, @ptr values: [i32]) = "glUniform3iv"
     fn quads(location: i32, count: i32, @ptr values: [f32]) = "glUniform4fv"
     fn workgroup(id: u32, key: u32, @ptr mut result: [i32]) = "glGetProgramiv"
     fn query(id: u32, kind: u32, key: u32, mut n: i32) = "glGetProgramInterfaceiv"
@@ -91,14 +92,20 @@ pub shareable extern service Gl {
     fn error() -> u32 = "glGetError"
 }
 
-pub struct Error { pub reason: str, pub lost: bool = false }
+pub struct Error { pub reason: str, pub lost: bool = false, pub look: str = "" }
+
+pub fn Error.at(move e: Error, path: str) -> Error {
+    if !e.reason.starts_with(path) { e.reason = "$path:1: ${e.reason}" }
+    if e.lost { e.look = path.clone() }
+    move e
+}
 
 pub struct Renderer {
     priv display: u64
     priv config: u64
     priv context: u64
     priv compiler: u64
-    priv live: Candidate
+    pub live: Candidate
 }
 
 pub struct Surface { priv handle: u64 }
@@ -108,7 +115,7 @@ priv fn egl_error(op: str) -> Error needs { Egl } {
     Error { reason: "$op failed: EGL error $code", lost: code == 0x300E }
 }
 
-priv fn bind(d: u64, target: u64, context: u64) needs { Egl } fails { Error } {
+pub fn bind(d: u64, target: u64, context: u64) needs { Egl } fails { Error } {
     if Egl.current(d, target, target, context) == 0 { fail egl_error("eglMakeCurrent") }
 }
 

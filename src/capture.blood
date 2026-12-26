@@ -519,8 +519,9 @@ priv fn Monitor.read(mut m: Monitor, mut pcm: Vec<f32>) -> Batch needs { PipeWir
         pcm.push(if pair.left.is_finite() { pair.left } else { 0.0 })
         pcm.push(if pair.right.is_finite() { pair.right } else { 0.0 })
     }
-    m.end_ns = std.num.max(ring.end_ns, m.end_ns)
-    Batch { end_ns: m.end_ns, lost: ring.lost.saturating_add(skip) }
+    let reversed = ring.end_ns < m.end_ns
+    m.end_ns = ring.end_ns
+    Batch { end_ns: m.end_ns, reset: reversed, lost: ring.lost.saturating_add(skip) }
 }
 
 pub fn Monitor.drain(mut m: Monitor, mut pcm: Vec<f32>) -> Batch needs { PipeWire, std.Unsafe } fails { Error } {

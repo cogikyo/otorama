@@ -11,22 +11,29 @@ priv const QUAD: str = """
 
 priv const COMMAND: str = """
     #version 430
-    layout(local_size_x=1) in;
+    layout(local_size_x=32) in;
     layout(std430,binding=7) readonly buffer Counts { uint n[32]; };
-    layout(std430,binding=0) writeonly buffer Private { uvec4 cmd; };
-    layout(location=0) uniform int slot;
-    layout(location=1) uniform int vertices;
-    layout(location=2) uniform int instances;
-    void main() { cmd=uvec4(uint(vertices),min(n[slot],uint(instances)),0,0); }
+    layout(std430,binding=0) writeonly buffer Private { uvec4 cmd[32]; };
+    layout(location=0) uniform ivec3 spec[32];
+    void main() {
+        uint i = gl_LocalInvocationID.x;
+        cmd[i] = uvec4(spec[i].y, min(n[spec[i].x], uint(spec[i].z)), 0, 0);
+    }
     """
 
+@derive(Copy)
+priv enum Source {
+    Time, Dt, Step, Kind, Size, Lead, Ahead, NowRow, Build, Hit, Count, Windows, Info, Album
+    Param(u64)
+    Sample { index: u64, unit: u32 }
+    Image { index: u64, unit: u32 }
+}
+
+@derive(Copy)
 priv struct Slot {
-    name: str
+    source: Source
     at: i32
     count: i32
-    index: u64 = 0
-    unit: u32 = 0
-    image: bool = false
 }
 
 priv struct Kernel {
@@ -35,15 +42,18 @@ priv struct Kernel {
     inputs: u32 = 0
 }
 
-priv struct Plan {
+pub struct Plan {
     kernels: Vec<Kernel> = []
-    layouts: Vec<Vec<str>> = []
+    pub layouts: Vec<Vec<str>> = []
     indirect: u32 = 0
     down: u32 = 0
     up: u32 = 0
     grade: u32 = 0
-    inputs: u32 = 0
-    steps: bool = false
+    pub inputs: u32 = 0
+    pub init: u32 = 0
+    pub step: u32 = 0
+    pub draw: u32 = 0
+    pub steps: bool = false
 }
 
 priv fn retire_plan(p: Plan) needs { Gl } {
@@ -130,6 +140,7 @@ priv fn storage(k: Kernel, look: otorama.config.Look, pass: otorama.config.Pass,
         Gl.block(k.id, i.to_u32(), binding.to_u32())
     }
     let fields = Vec.filled<Vec<str>>(blocks.len(), [])
+    let tails = Vec.filled<u64>(blocks.len(), std.u64.MAX)
     for i in 0..resources(k.id, 0x92E5) {
         let p: [i32; 9] = [0; 9]
         Gl.resource(k.id, 0x92E5, i.to_u32(), 9, [0x92FD, 0x92FA, 0x92FC, 0x92FB, 0x92FE, 0x92FF, 0x9300, 0x930C, 0x930D], 9, 0, mut p)
@@ -139,17 +150,27 @@ priv fn storage(k: Kernel, look: otorama.config.Look, pass: otorama.config.Pass,
         let field = ""
         for j in 1..9 { field.push("${p[j]},") }
         fields[index].push(move field)
-        if p[3] == 0 || p[7] == 0 { continue }
+        if p[3] == 0 || p[7] == 0 {
+            tails[index] = std.num.min(tails[index], p[2].to_u64())
+            continue
+        }
         let end = p[2].to_u64() + (p[3] - 1).to_u64() * p[4].to_u64() + (p[7] - 1).to_u64() * p[8].to_u64() + member_size(p[1], p[5], p[6] != 0)
         if end > look.buffers[binding].bytes { fail Error { reason:"${look.buffers[binding].name} exceeds declared storage ($end bytes required)" } }
     }
     for i in 0..blocks.len() {
         let b = blocks[i]
         if b == 7 { continue }
+        if tails[i] != std.u64.MAX && tails[i] > look.buffers[b].bytes { fail Error { reason:"${look.buffers[b].name} tail starts beyond declared storage" } }
         fields[i].sort()
         if layouts[b].is_empty() { layouts[b] = std.mem.take(mut fields[i]) }
         else if layouts[b] != fields[i] { fail Error { reason:"inconsistent layout for ${look.buffers[b].name}" } }
     }
+}
+
+priv fn limit(key: u32) -> u32 needs { Gl } {
+    let n: i32 = 0
+    Gl.integer(key, mut n)
+    n.to_u32()
 }
 
 priv fn kernel(pass: otorama.config.Pass, look: otorama.config.Look, params: Vec<otorama.config.Param>, mut work: u64, mut layouts: Vec<Vec<str>>) -> Kernel needs { Gl } fails { Error } {
@@ -185,31 +206,40 @@ priv fn kernel(pass: otorama.config.Pass, look: otorama.config.Look, params: Vec
     defer Gl.use_program(0)
     let unit: u32 = 0
     let image: u32 = 0
+    let vert: u32 = 0
+    let frag: u32 = 0
+    let samplers = limit(0x8B4D)
+    let images = std.num.min(limit(0x8F38), limit(0x91BD))
     for i in 0..resources(id, 0x92E1) {
         let name = resource_name(id, 0x92E1, i)?
-        let p: [i32; 3] = [0; 3]
-        Gl.resource(id, 0x92E1, i.to_u32(), 3, [0x930E, 0x92FB, 0x92FA], 3, 0, mut p)
-        let slot = Slot { name: name.clone(), at: p[0], count: p[1] }
+        let p: [i32; 5] = [0; 5]
+        Gl.resource(id, 0x92E1, i.to_u32(), 5, [0x930E, 0x92FB, 0x92FA, 0x9306, 0x930A], 5, 0, mut p)
         let ty = p[2].to_u32()
-        if slot.at < 0 { fail Error { reason:"unsupported uniform $name" } }
-        let expected: u32 = match name {
-            "uTime" | "uDt" | "uLead" | "uAhead" | "uBuild" | "uNowRow" => FLOAT
-            "uHit" if pass.phase == .Draw => FLOAT
-            "uStep" | "uCount" | "uKind" => 0x1404
-            "uSize" => 0x8B50
-            "uWindows[0]" if p[1] <= 16 => 0x8B52
-            "uWindowInfo[0]" if p[1] <= 16 => VEC3
-            "uAlbum[0]" if p[1] <= 5 => VEC3
+        if p[0] < 0 { fail Error { reason:"unsupported uniform $name" } }
+        let (source, expected): (Source, u32) = match name {
+            "uTime" => (.Time, FLOAT)
+            "uDt" => (.Dt, FLOAT)
+            "uLead" => (.Lead, FLOAT)
+            "uAhead" => (.Ahead, FLOAT)
+            "uBuild" => (.Build, FLOAT)
+            "uNowRow" => (.NowRow, FLOAT)
+            "uHit" if pass.phase == .Draw => (.Hit, FLOAT)
+            "uStep" => (.Step, 0x1404)
+            "uCount" => (.Count, 0x1404)
+            "uKind" => (.Kind, 0x1404)
+            "uSize" => (.Size, 0x8B50)
+            "uWindows[0]" if p[1] <= 16 => (.Windows, 0x8B52)
+            "uWindowInfo[0]" if p[1] <= 16 => (.Info, VEC3)
+            "uAlbum[0]" if p[1] <= 5 => (.Album, VEC3)
             _ => {
                 if params.find_index({ param => param.name == name }) is .Some(n) {
-                    slot.index = n
-                    if params[n].value is .Float(_) { FLOAT } else { VEC3 }
+                    (.Param(n), if params[n].value is .Float(_) { FLOAT } else { VEC3 })
                 } else if look.textures.find_index({ t => t.name == name }) is .Some(n) {
-                    slot.index = n
                     let fmt = look.textures[n].format
                     if pass.target.contains(n) { fail Error { reason:"cannot sample target $name" } }
-                    if ty == 0x904D && pass.groups > 0 && (fmt == 0x8230 || fmt == 0x8814) { 0x904D }
-                    else if fmt == 0x81A6 { 0x8B62 } else { 0x8B5E }
+                    if ty == 0x904D && pass.groups > 0 && (fmt == 0x8230 || fmt == 0x8814) {
+                        (.Image { index: n, unit: image }, 0x904D)
+                    } else { (.Sample { index: n, unit }, if fmt == 0x81A6 { 0x8B62 } else { 0x8B5E }) }
                 } else {
                     let n: u64 = match name {
                         "uGlide" => 0
@@ -219,29 +249,33 @@ priv fn kernel(pass: otorama.config.Pass, look: otorama.config.Look, params: Vec
                         "uDetail" if pass.phase == .Draw => 4
                         _ => fail Error { reason:"unknown uniform $name" }
                     }
-                    slot.index = look.textures.len() + 1 + n
                     k.inputs |= 1 << n.to_u32()
-                    0x8B5E
+                    (.Sample { index: look.textures.len() + 1 + n, unit }, 0x8B5E)
                 }
             }
         }
         if expected != ty { fail Error { reason:"wrong type for $name" } }
-        if name == "uHit" { k.inputs |= 16 }
-        if name == "uWindows[0]" || name == "uWindowInfo[0]" || name == "uCount" { k.inputs |= 32 }
-        if ty == 0x904D {
-            slot.image = true
-            slot.unit = image
-            image += 1
-        } else if ty == 0x8B5E || ty == 0x8B62 {
-            slot.unit = unit
-            unit += 1
-        } else {
-            k.slots.push(move slot)
-            continue
+        match source {
+            .Hit => k.inputs |= 16
+            .Count | .Windows | .Info => k.inputs |= 32
+            .Image { .. } => {
+                if image >= images { fail Error { reason:"device allows $images image units" } }
+                Gl.int_uniform(p[0], image.to_i32())
+                image += 1
+            }
+            .Sample { .. } => {
+                if unit >= samplers { fail Error { reason:"device allows $samplers texture units" } }
+                Gl.int_uniform(p[0], unit.to_i32())
+                unit += 1
+                vert += p[3].to_u32()
+                frag += p[4].to_u32()
+            }
+            _ => ()
         }
-        Gl.int_uniform(slot.at, slot.unit.to_i32())
-        slot.name = ""
-        k.slots.push(move slot)
+        k.slots.push(Slot { source, at: p[0], count: p[1] })
+    }
+    if vert > limit(0x8B4C) || frag > limit(0x8872) || vert + frag > samplers || (pass.groups > 0 && unit > limit(0x91BC)) {
+        fail Error { reason:"device sampler limit exceeded" }
     }
     Gl.validate(id)
     check_program(id, 0x8B83, pass.label,"validation")?
@@ -252,6 +286,10 @@ priv fn kernel(pass: otorama.config.Pass, look: otorama.config.Look, params: Vec
 priv fn prepare_look(look: otorama.config.Look, params: Vec<otorama.config.Param>) -> Plan needs { Gl } fails { Error } {
     let plan = Plan { layouts: Vec.filled(look.buffers.len(), []) }
     errdefer retire_plan(plan)
+    let max_bytes = limit(0x90DE).to_u64()
+    for b in look.buffers {
+        if b.bytes > max_bytes { fail Error { reason:"${look.path}:1: ${b.name} exceeds device storage block limit ($max_bytes bytes)" } }
+    }
     let work: u64 = 0
     for p in look.passes {
         let k = kernel(p, look, params, mut work, mut plan.layouts) catch {
@@ -261,15 +299,33 @@ priv fn prepare_look(look: otorama.config.Look, params: Vec<otorama.config.Param
             }
         }
         plan.inputs |= k.inputs
-        plan.steps = plan.steps || p.phase == .Step
+        match p.phase {
+            .Init => plan.init |= k.inputs
+            .Step => { plan.steps = true; plan.step |= k.inputs }
+            .Draw => plan.draw |= k.inputs
+        }
         plan.kernels.push(move k)
         if p.indirect >= 0 && plan.indirect == 0 { plan.indirect = program("indirect", COMMAND,"", [], [])? }
+    }
+    if plan.indirect != 0 {
+        let spec: [i32; 96] = [0; 96]
+        for i in 0..look.passes.len() {
+            let p = look.passes[i]
+            if p.indirect < 0 { continue }
+            spec[3 * i] = p.indirect
+            spec[3 * i + 1] = p.vertices
+            spec[3 * i + 2] = p.instances
+        }
+        Gl.use_program(plan.indirect)
+        Gl.specs(0, 32, spec)
+        Gl.use_program(0)
     }
     if look.glow > 0.0 {
         plan.down = program("down", QUAD, DOWN, [], [])?
         plan.up = program("up", QUAD, UP, [], [])?
     }
     plan.grade = program("grade", QUAD, grade(), [], [])?
+    check_gl(look.path)?
     move plan
 }
 

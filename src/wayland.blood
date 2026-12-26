@@ -1,6 +1,6 @@
 namespace otorama
 
-priv struct DisplayError { reason: str, lost: str = "" }
+priv struct DisplayError { reason: str, look: str = "", lost: bool = false }
 
 priv extern service Wl {
     fn compare(a: u64, b: std.ffi.CStr) -> i32 = "strcmp"

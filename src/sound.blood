@@ -14,13 +14,14 @@ priv struct Band { lo: u64, hi: u64, left: u64, weight: f32 }
 priv struct Bank {
     offset: u64
     bands: Vec<Band> = []
+    fft: Fft
     win: Vec<f32>
     re: Vec<f32>
     im: Vec<f32>
 }
 
 priv fn bank(n: u64, start: u64, end: u64) -> Bank {
-    let b = Bank { offset: start, win: Vec.filled(n, 0.0), re: Vec.filled(n * 2, 0.0), im: Vec.filled(n * 2, 0.0) }
+    let b = Bank { offset: start, fft: Fft.new(2 * n), win: Vec.filled(n, 0.0), re: Vec.filled(n * 2, 0.0), im: Vec.filled(n * 2, 0.0) }
     for i in 0..n {
         let phase = 6.283185307179586 * i.to_f64() / (n - 1).to_f64()
         b.win[i] = (2.0 * (1.0 - phase.cos()) / (n - 1).to_f64()).to_f32()
@@ -35,17 +36,29 @@ priv fn bank(n: u64, start: u64, end: u64) -> Bank {
     move b
 }
 
+priv fn scatter(win: [f32], order: [u32], pcm: [f32], start: u64, mut re: [f32], mut im: [f32]) {
+    let half = win.len() / 2
+    let late = win[half..2 * half]
+    let ring = pcm[0..2 * PCM]
+    for i in 0..half {
+        let j = 2 * ((start + i) & (PCM - 1))
+        let m = 2 * ((start + i + half) & (PCM - 1))
+        let k = order[i].to_u64()
+        let a = ring[j] * win[i]
+        let b = ring[j + 1] * win[i]
+        let p = ring[m] * late[i]
+        let q = ring[m + 1] * late[i]
+        std.simd.f32x4.store_slice(std.simd.f32x4.from_array([a + p, a + q, a - p, a - q]), mut re, k)
+        std.simd.f32x4.store_slice(std.simd.f32x4.from_array([b + q, b - p, b - q, b + p]), mut im, k)
+    }
+}
+
 priv fn transform(mut b: Bank, pcm: [f32], at: u64, mut dst: Vec<f32>) {
     let n = b.win.len()
-    for i in 0..n {
-        let j = 2 * ((at + i + 1 - n) % PCM)
-        b.re[i] = pcm[j] * b.win[i]
-        b.im[i] = pcm[j + 1] * b.win[i]
-        b.re[n + i] = 0.0
-        b.im[n + i] = 0.0
-    }
-    audio.fft_radix2_inplace(mut b.re, mut b.im, n * 2)
-    for i in 1..=b.bands[b.bands.len() - 1].hi {
+    let top = b.bands[b.bands.len() - 1].hi
+    scatter(b.win, b.fft.order, pcm, (at + 1 - n) % PCM, mut b.re, mut b.im)
+    b.fft.run(mut b.re, mut b.im, 4, top)
+    for i in 1..=top {
         let j = 2 * n - i
         let l = b.re[i] + b.re[j]
         let r = b.im[i] + b.im[j]
@@ -136,8 +149,8 @@ priv fn hop(mut a: Analysis, at: u64, block: u64, missing: bool) {
         for j in 0..192 {
             for side in 0..2 {
                 let k = 4 * j + side
-                let db = 20.0 * std.f32.max(a.fine[k], 1.0e-6).log10()
-                let goal = std.f32.clamp(1.0 + db / 72.0, 0.0, 1.0)
+                let x = a.fine[k]
+                let goal = if x <= 0.000251 { 0.0 } else { std.f32.clamp(1.0 + 20.0 * decade(x) / 72.0, 0.0, 1.0) }
                 let old = a.fine[k + 2]
                 let decay: f32 = if goal > old { 0.7574651284 } else { 0.9692332345 }
                 a.fine[k + 2] = goal + decay * (old - goal)
@@ -148,20 +161,23 @@ priv fn hop(mut a: Analysis, at: u64, block: u64, missing: bool) {
         let k = (j / 2) * 16 + j % 2
         let peak = std.f32.max(std.f32.max(a.fine[k], a.fine[k + 4]), std.f32.max(a.fine[k + 8], a.fine[k + 12]))
         a.hops[i].raw[j] = peak
-        a.hops[i].level[j] = if peak <= 0.001 { 0.0 } else { std.f32.clamp((20.0 * peak.log10() + 60.0) / 46.0, 0.0, 1.0) }
+        a.hops[i].level[j] = if peak <= 0.001 { 0.0 } else { std.f32.clamp((20.0 * decade(peak) + 60.0) / 46.0, 0.0, 1.0) }
     }
     if tick % 4 == 0 { a.rows.items.copy_from_slice((ROWS - 1 - tick / 4 % ROWS) * ROW, a.fine, 0, ROW) }
 }
 
-priv fn silence(mut a: Analysis, until: u64) {
+priv fn silence(mut a: Analysis, until: u64, missing: bool) {
     if until > a.written + ROWS * 960 {
         let origin = a.origin
         let last = a.last
         let delivered = a.delivered
+        let latest = a.latest
         a = Analysis.new()
         a.origin = origin
         a.last = last
         a.delivered = delivered
+        a.latest = latest
+        a.activity[(latest / STRIDE) % TICKS] = latest
         a.written = until
         return
     }
@@ -169,7 +185,7 @@ priv fn silence(mut a: Analysis, until: u64) {
         let at = a.written
         a.pcm[(at % PCM) * 2] = 0.0
         a.pcm[(at % PCM) * 2 + 1] = 0.0
-        if at % STRIDE == 0 { hop(mut a, at, STRIDE, true) }
+        if at % STRIDE == 0 { hop(mut a, at, STRIDE, missing) }
         a.written += 1
     }
 }
@@ -178,10 +194,11 @@ pub fn Analysis.push(mut a: Analysis, pcm: [f32], end: u64) {
     let n = pcm.len() / 2
     if n == 0 { return }
     let start = end.saturating_sub(n * 1000000000 / RATE)
-    if a.origin == 0 { a.origin = start }
-    let at = stamp(a, start)
-    if at > a.written + 2448 { silence(mut a, at) }
-    for i in 0..n {
+    if end < a.last { a = Analysis.new() }
+    if a.last == 0 { a.origin = start }
+    let at = stamp(a, start + 1)
+    silence(mut a, at, at > a.delivered + 2449)
+    for i in std.num.min(n, a.written - at)..n {
         let t = a.written
         let l = clean(pcm[2 * i])
         let r = clean(pcm[2 * i + 1])
@@ -194,12 +211,17 @@ pub fn Analysis.push(mut a: Analysis, pcm: [f32], end: u64) {
         if t % STRIDE == 0 { hop(mut a, t, std.num.min(n, 2048), false) }
         a.written += 1
     }
-    a.delivered = a.written - 1
+    a.delivered = at + n - 1
     a.last = end
 }
 
 pub fn Analysis.age(mut a: Analysis, now: u64) {
-    if a.last != 0 && now > a.last + 51000000 { silence(mut a, stamp(a, now) + 1) }
+    if a.last != 0 && now > a.last + 51000000 { silence(mut a, stamp(a, now) + 1, true) }
+}
+
+priv fn time_ns(sample: u64, round_up: bool) -> u64 {
+    let n = sample - PAD
+    n / RATE * 1000000000 + (n % RATE * 1000000000 + (if round_up { RATE - 1 } else { 0 })) / RATE
 }
 
 pub fn Analysis.activity(a: Analysis, cutoff: u64) -> (u64, u64) {
@@ -213,8 +235,8 @@ pub fn Analysis.activity(a: Analysis, cutoff: u64) -> (u64, u64) {
             if at <= s { last = std.num.max(last, at) } else { next = std.num.min(next, at) }
         }
     }
-    let clock = if last < PAD { 0 } else { a.origin + (last - PAD) * 1000000000 / RATE }
-    let due = if next == std.u64.MAX { next } else { a.origin + ((next - PAD) * 1000000000 + RATE - 1) / RATE }
+    let clock = if last < PAD { 0 } else { a.origin + time_ns(last, false) }
+    let due = if next == std.u64.MAX { next } else { a.origin + time_ns(next, true) }
     (clock, due)
 }
 
@@ -241,13 +263,13 @@ pub struct Sound {
 
 pub fn Sound.new() -> Sound { Sound {} }
 
-priv fn follow(mut c: Cursor, a: Analysis, s: u64, dt: f32, mut out: Vec<f32>) {
+priv fn follow(mut c: Cursor, a: Analysis, s: u64, at: u64, dt: f32, period: f32, mut out: Vec<f32>) {
     let first = std.num.max(c.through + 1, s.saturating_sub(8192) / STRIDE)
-    let end = std.num.min(a.written - 1, s) / STRIDE
+    let end = std.num.min(at, s) / STRIDE
     let fresh = false
     for t in first..(end + 1) {
         let h = a.hops[t % TICKS]
-        if s - t * STRIDE > h.block + 384 + (dt * 48000.0).round().to_u64() { continue }
+        if s - t * STRIDE > h.block + 384 + (period * 48000.0).round().to_u64() { continue }
         for j in 0..96 {
             let v = h.level[j]
             c.bars[j].sample = v
@@ -266,6 +288,19 @@ priv fn follow(mut c: Cursor, a: Analysis, s: u64, dt: f32, mut out: Vec<f32>) {
     }
 }
 
+priv fn blend(mut out: [f32], level: [f32], weight: f32, from: u64, to: u64) {
+    let w = std.simd.f32x8.splat(weight)
+    let k = from
+    while k + 8 <= to {
+        std.simd.f32x8.store_slice(std.simd.f32x8.fma(w, std.simd.f32x8.load_slice(level, k), std.simd.f32x8.load_slice(out, k)), mut out, k)
+        k += 8
+    }
+    while k < to {
+        out[k] += weight * level[k]
+        k += 1
+    }
+}
+
 priv fn centered(a: Analysis, tick: u64, s: u64, mut out: Vec<f32>) {
     for x in mut out { x = 0.0 }
     for side in 0..2 {
@@ -279,16 +314,15 @@ priv fn centered(a: Analysis, tick: u64, s: u64, mut out: Vec<f32>) {
             let x = j.to_f32()
             let q = (x - c) / 9.0
             let weight = (-0.5 * q * q).exp() * std.f32.clamp(2.0 * c + 1.0 - x, 0.0, 1.0)
-            let row = a.hops[(tick - j) % TICKS]
-            for k in from..to { out[k] += weight * row.level[k] }
+            blend(mut out, a.hops[(tick - j) % TICKS].level, weight, from, to)
             sum += weight
         }
         for k in from..to { out[k] /= sum }
     }
 }
 
-pub fn Sound.read(mut sound: Sound, a: Analysis, now: u64, lead: u64, dt: f32, step: bool, inputs: u32) {
-    if a.origin == 0 { return }
+pub fn Sound.read(mut sound: Sound, a: Analysis, now: u64, lead: u64, dt: f32, step: bool, inputs: u32, period: f32) {
+    if a.last == 0 || now < a.origin { return }
     let s = stamp(a, now.saturating_sub(lead))
     let t = stamp(a, now)
     let d = std.num.min(t, a.delivered)
@@ -300,8 +334,8 @@ pub fn Sound.read(mut sound: Sound, a: Analysis, now: u64, lead: u64, dt: f32, s
     sound.build = a.hops[tick % TICKS].build
     if inputs & 1 != 0 {
         if lead >= 140000000 { centered(a, tick, s, mut sound.glide) }
-        else if step { follow(mut sound.step, a, s, dt, mut sound.glide) }
-        else if dt > 0.0 { follow(mut sound.draw, a, s, dt, mut sound.glide) }
+        else if step { follow(mut sound.step, a, s, at, dt, dt, mut sound.glide) }
+        else if dt > 0.0 { follow(mut sound.draw, a, s, at, dt, period, mut sound.glide) }
     }
     if inputs & 2 != 0 { sound.bands.items.copy_from_slice(0, a.hops[tick % TICKS].raw, 0, 96) }
     if inputs & 4 != 0 && row != sound.row {

@@ -94,7 +94,7 @@ priv fn texture(mut f: Folder, mut w: Watch, src: Source, name: str, value: toml
     let key = "textures.$name"
     if text(value) is .Some(path) && path.ends_with(".png") {
         let data = f.read(mut w, path, 67108864)?
-        decode_png(mut t, data, "${f.root}/$path", mut f.decoded)?
+        decode_png(mut t, move data, "${f.root}/$path", mut f.decoded)?
         return move t
     }
     let .Table { entries } = value else { fail src.error(key, "expected texture table or .png") }
@@ -203,7 +203,7 @@ priv fn parse_pass(mut f: Folder, mut w: Watch, look: Look, src: Source, key: st
     move p
 }
 
-priv fn manifest(mut w: Watch, root: str, mut v: View) -> Look needs { Files } fails { Error } {
+priv fn manifest(mut w: Watch, root: str, mut v: View, scene: str) -> Look needs { Files } fails { Error } {
     let f = Folder { root: root.clone(), files: Set.new(), sources: Map.new(), header: "$INPUTS\n" }
     let data = f.read(mut w,"look.toml", 65536)?
     let path = "$root/look.toml"
@@ -280,8 +280,8 @@ priv fn manifest(mut w: Watch, root: str, mut v: View) -> Look needs { Files } f
         f.header.push("uniform $ty ${p.name};\n")
     }
     for param in overrides {
-        let .Some(i) = v.params.find_index({ p => p.name == param.name }) else { fail src.error("params","unknown override ${param.name}") }
-        if (param.value is .Float(_)) != (v.params[i].value is .Float(_)) { fail src.error("params.${param.name}", "override type mismatch") }
+        let .Some(i) = v.params.find_index({ p => p.name == param.name }) else { fail Error { message: "$scene:${param.line}: unknown override ${param.name}" } }
+        if (param.value is .Float(_)) != (v.params[i].value is .Float(_)) { fail Error { message: "$scene:${param.line}: override type mismatch for ${param.name}" } }
         v.params[i].value = param.value
     }
     let lists: [str; 3] = ["init","step","draw"]
@@ -321,7 +321,7 @@ priv fn stage(mut w: Watch, src: Source, key: str, value: toml.Value, colors: Ma
     if id.is_empty() || id == "." || id == ".." || id.contains("/") || v.name.is_empty() { fail src.error(key,"expected name and look folder id") }
     let base = std.path.join(std.path.parent(src.path) ?? ".", "looks")
     w.add(base, id)?
-    let look = manifest(mut w, std.path.join(base, id), mut v)?
+    let look = manifest(mut w, std.path.join(base, id), mut v, src.path)?
     v.look = .Some(move look)
     move v
 }

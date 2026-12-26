@@ -4,12 +4,24 @@ priv const CLIENTS: std.sys.Token = std.sys.Token { raw: 5 }
 priv const EVENTS: std.sys.Token = std.sys.Token { raw: 6 }
 
 @derive(std.Json)
+priv struct Workspace { address: str }
+
+@derive(std.Json)
+priv struct Monitor {
+    name: str
+    dpmsStatus: bool
+    activeWorkspace: Workspace
+    specialWorkspace: Workspace
+}
+
+@derive(std.Json)
 priv struct Client {
     stableId: str
     mapped: bool
     hidden: bool
     visible: bool
     pinned: bool
+    workspace: Workspace
     at: Vec<i32>
     size: Vec<i32>
     focusHistoryID: i32
@@ -38,6 +50,7 @@ priv struct Desk {
     used: u64 = 0
     serial: u32 = 0
     windows: Vec<Window> = []
+    asleep: Vec<str> = []
 }
 
 priv fn desktop() -> Desk needs { std.sys.Env } {
@@ -47,9 +60,9 @@ priv fn desktop() -> Desk needs { std.sys.Env } {
     Desk { path:"$base/hypr/$sig" }
 }
 
-priv fn connect_window(path: str, mut poll: std.sys.Poller, token: std.sys.Token) -> i32 needs { std.os.Libc, std.sys.Poll } fails { std.sys.IoError } {
+priv fn connect_window(path: str, mut poll: std.sys.Poller, token: std.sys.Token, query: str) -> i32 needs { std.os.Libc, std.sys.Poll } fails { std.sys.IoError } {
     let fd = std.os.unix_connect_nonblocking(path) catch { std.os.Errno { .. } => return -1 }
-    if token == CLIENTS && (std.os.send(fd,"j/clients") ?? 0) != 9 {
+    if !query.is_empty() && (std.os.send(fd, query) ?? 0) != query.len() {
         std.os.close_quiet(move fd)
         return -1
     }
@@ -65,7 +78,7 @@ priv fn disconnect_window(mut fd: i32, mut poll: std.sys.Poller) needs { std.os.
     std.sys.Poll.deregister(mut poll, old)?
 }
 
-priv fn watch_windows(mut d: Desk, mut poll: std.sys.Poller, now: u64, active: bool) -> u64 needs { std.os.Libc, std.sys.Poll } fails { std.sys.IoError } {
+priv fn watch_windows(mut d: Desk, mut poll: std.sys.Poller, now: u64, active: bool, windows: bool) -> u64 needs { std.os.Libc, std.sys.Poll } fails { std.sys.IoError } {
     if d.path.is_empty() { return std.u64.MAX }
     if !active {
         disconnect_window(mut d.events, mut poll)?
@@ -74,8 +87,9 @@ priv fn watch_windows(mut d: Desk, mut poll: std.sys.Poller, now: u64, active: b
         d.stamp = 0
         return std.u64.MAX
     }
-    if d.events < 0 && now >= d.retry {
-        d.events = connect_window("${d.path}/.socket2.sock", mut poll, EVENTS)?
+    if !windows { disconnect_window(mut d.events, mut poll)? }
+    if windows && d.events < 0 && now >= d.retry {
+        d.events = connect_window("${d.path}/.socket2.sock", mut poll, EVENTS, "")?
         d.retry = now + 1000000000
     }
     if d.query >= 0 {
@@ -85,7 +99,8 @@ priv fn watch_windows(mut d: Desk, mut poll: std.sys.Poller, now: u64, active: b
     }
     if now >= d.next {
         if d.bytes.is_empty() { d.bytes = Vec.filled(262144, 0) }
-        d.query = connect_window("${d.path}/.socket.sock", mut poll, CLIENTS)?
+        let query = if windows { "[[BATCH]]j/monitors;j/clients" } else { "j/monitors" }
+        d.query = connect_window("${d.path}/.socket.sock", mut poll, CLIENTS, query)?
         d.sent = now
         d.used = 0
         d.next = now + 100000000
@@ -110,18 +125,30 @@ priv fn estimate(w: Window, now: u64) -> [f32; 4] {
     box
 }
 
-priv fn snapshot(mut d: Desk, now: u64) {
+priv fn snapshot(mut d: Desk, now: u64) fails { std.json.Bad } {
+    let fresh = d.stamp != 0 && now.saturating_sub(d.stamp) <= 250000000
     d.stamp = 0
-    let clients = std.json.decode_bytes<Vec<Client>>(d.bytes[0..d.used]) catch { std.json.Bad { .. } => return }
+    let docs = std.json.Cursor.new(d.bytes[0..d.used])
+    let .Some(screens) = docs.next_doc()? else { return }
+    let monitors = screens.decode<Vec<Monitor>>()?
+    let clients = if docs.next_doc()? is .Some(list) { list.decode<Vec<Client>>()? } else { [] }
+    if !docs.at_end() { return }
+    d.asleep.clear()
+    for m in monitors {
+        if !m.dpmsStatus { d.asleep.push(m.name.clone()) }
+    }
     let windows: Vec<Window> = []
     for c in clients {
         if c.at.len() != 2 || c.size.len() != 2 || c.stableId.is_empty() { return }
         let goal: [f32; 4] = [c.at[0].to_f32(), c.at[1].to_f32(), c.size[0].to_f32(), c.size[1].to_f32()]
-        let visible = c.mapped && !c.hidden && (c.visible || c.pinned) && goal[2] > 0.0 && goal[3] > 0.0
+        let active = c.visible && !c.workspace.address.is_empty() && monitors.any({ m =>
+            m.activeWorkspace.address == c.workspace.address || m.specialWorkspace.address == c.workspace.address
+        })
+        let visible = c.mapped && !c.hidden && (active || c.pinned) && goal[2] > 0.0 && goal[3] > 0.0
         let w = if d.windows.find_index({ v => v.key == c.stableId }) is .Some(i) {
             let prev = d.windows[i].clone()
             if prev.goal != goal {
-                prev.start = if now.saturating_sub(prev.changed) <= 50000000 { goal } else { estimate(prev, now) }
+                prev.start = if !fresh || !prev.visible || now.saturating_sub(prev.changed) <= 50000000 { goal } else { estimate(prev, now) }
                 prev.goal = goal
                 prev.changed = now
                 d.rapid = now + 150000000
@@ -138,6 +165,13 @@ priv fn snapshot(mut d: Desk, now: u64) {
     d.windows = move windows
     d.stamp = now
     d.next = d.sent + (if now < d.rapid { 16666667 } else { 100000000 })
+}
+
+priv fn pending_windows(d: Desk, now: u64) -> Option<u64> {
+    if d.path.is_empty() || d.stamp != 0 { return .None }
+    if d.next == 0 { return .Some(now + 8000000) }
+    if d.query >= 0 && now < d.sent + 8000000 { return .Some(d.sent + 8000000) }
+    .None
 }
 
 priv fn receive_windows(mut d: Desk, mut poll: std.sys.Poller, token: std.sys.Token, now: u64) needs { std.os.Libc, std.sys.Poll } fails { std.sys.IoError } {
@@ -166,7 +200,7 @@ priv fn receive_windows(mut d: Desk, mut poll: std.sys.Poller, token: std.sys.To
             }
         }
         if n == 0 {
-            snapshot(mut d, now)
+            snapshot(mut d, now) catch { std.json.Bad { .. } => d.stamp = 0 }
             disconnect_window(mut d.query, mut poll)?
             return
         }

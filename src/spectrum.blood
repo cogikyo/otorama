@@ -70,6 +70,7 @@ priv fn Octave.decimate(o: Octave) -> Stereo {
 }
 
 priv struct Transform {
+    plan: Fft
     hann: Vec<f32>
     re: Vec<f32>
     im: Vec<f32>
@@ -111,12 +112,13 @@ priv fn Transform.add(mut t: Transform, o: Octave) {
     if o.spans.is_empty() { return }
     for i in 0..SIZE {
         let sample = o.ring[(o.head + i) % SIZE]
-        t.re[i] = sample.l * t.hann[i]
-        t.im[i] = sample.r * t.hann[i]
+        let k = t.plan.order[i].to_u64()
+        t.re[k] = sample.l * t.hann[i]
+        t.im[k] = sample.r * t.hann[i]
     }
-    audio.fft_radix2_inplace(mut t.re, mut t.im, SIZE)
     let first = o.spans[0].lo.to_u64() - 1
     let last = o.spans[o.spans.len() - 1].hi.ceil().to_u64() + 1
+    t.plan.run(mut t.re, mut t.im, 1, last)
     for i in first..=last {
         let j = SIZE - i
         let l = power_db(t.re[i] + t.re[j], t.im[i] - t.im[j])
@@ -172,6 +174,7 @@ pub fn Engine.new() -> Engine {
         octaves, history
         groups: Vec.filled(std.num.min(12, BANDS), ONSET_FLOOR)
         fft: Transform {
+            plan: Fft.new(SIZE)
             hann
             re: Vec.filled(SIZE, 0.0)
             im: Vec.filled(SIZE, 0.0)
