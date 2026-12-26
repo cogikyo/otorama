@@ -1,37 +1,41 @@
 settle_s = 1
-finish = "srgb"
+finish = "srgb" # colors as written, with no glow
 buffers.Motion = "auto"
 textures.levels = { size = [96, 3], format = "rgba32f" }
+# Motion runs once per picture because uDetail and uHit only reach draw passes.
 draw = [
   { comp = "motion.comp", groups = 3 },
   { vert = "views.vert", frag = "main.frag", mode = "strip", vertices = 4, instances = 3, blend = "over" },
 ]
 
 [params]
-show_left = 1
+show_left = 1 # 0 hides it
 show_right = 1
 show_ring = 1
 
+# Positions and sizes are pixels from the top left, laid out for a 3840x2160 screen.
+# Both strips run past the bottom on purpose. Halve the pixel values for 1080p.
 left_color = "#6380ec"
-left_gradient = 1.9
-left_tip = 0
-left_inset = 1
+left_gradient = 1.9 # brightens the bar toward its tip; 0 is one flat color
+left_tip = 0 # 0 to 1, flashes the tips white on sudden sounds
+left_inset = 1 # from the side of the screen
 left_top = 195
 left_width = 120
 left_height = 2110
-left_reach = 1
+left_reach = 1 # 0 to 1, how much of the width a full bar uses
 left_bar_width = 2
 left_gap = 2
-left_contrast = 0.65
-left_low_taper = 0.15
-left_high_taper = 0.25
-left_exponent = 2.2
-left_gain_db = 0
-left_tilt_db = 1.5
-left_smoothing = 0.75
-left_attack_ms = 96
-left_release_ms = 220
+left_contrast = 0.65 # deepens the valleys between nearby notes; 0 is off
+left_low_taper = 0.15 # share of each half that narrows toward the bass, at the ends
+left_high_taper = 0.25 # the same toward the treble, in the middle
+left_exponent = 2.2 # taper curve; 1 is a straight slope, higher pinches harder
+left_gain_db = 0 # raise for taller bars
+left_tilt_db = 1.5 # per octave from 1 kHz; higher lifts treble and lowers bass
+left_smoothing = 0.75 # 0 to 1, blends neighboring bands; lower separates notes
+left_attack_ms = 96 # to rise 90% of the way; 0 is instant
+left_release_ms = 220 # to fall 90% of the way
 
+# The same settings, with the inset measured from the right.
 right_color = "#6380ec"
 right_gradient = 1.9
 right_tip = 0
@@ -55,14 +59,14 @@ right_release_ms = 220
 ring_color = "#6380ec"
 ring_gradient = 1.9
 ring_tip = 0
-ring_center_x = 0
+ring_center_x = 0 # 0, 0 puts the center in the corner, so a quarter shows
 ring_center_y = 0
-ring_radius = 90
-ring_outer_radius = 200
+ring_radius = 90 # where the spokes start
+ring_outer_radius = 200 # where they would end at a reach of 1
 ring_reach = 0.8
-ring_spokes = 180
+ring_spokes = 180 # around the whole circle, 3 to 2048
 ring_spoke_width = 3.5
-ring_rotation = 1.795195802
+ring_rotation = 1.795195802 # where the bass sits, in radians clockwise from the right
 ring_gain_db = 0
 ring_tilt_db = 1.5
 ring_smoothing = 1

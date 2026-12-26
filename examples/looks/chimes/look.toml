@@ -1,8 +1,11 @@
-settle_s = 1.7
-finish = "srgb"
+settle_s = 1.7 # outlasts peak_hold_ms + peak_fall_ms
+finish = "srgb" # colors as written, with no glow
 buffers.Motion = "auto"
 buffers.Frame = "auto"
+# 12 chimes of 8 bands each. To change the count, also edit the 12s and 11 in main.frag
+# and the 12 and 8s at the end of motion.comp.
 textures.notes = { size = [12, 1], format = "rgba32f" }
+# Motion runs once per picture because uDetail and uHit only reach draw passes.
 draw = [
   { comp = "motion.comp" },
   { vert = "chimes.vert", frag = "main.frag", mode = "strip", vertices = 4 },
@@ -10,17 +13,17 @@ draw = [
 
 [params]
 color = "#6380ec"
-pearl = "#fff0d2"
-offset_x = 0
+pearl = "#fff0d2" # highlight on the beads
+offset_x = 0 # pixels from the middle of the screen
 top = 0
-width = 480
+width = 480 # pixels when nothing is in the way; windows squeeze it
 height = 144
-lift = 0.68
-radius = 4.5
-gain_db = 0
-tilt_db = 2.25
-smoothing = 1
-attack_ms = 96
-release_ms = 210
-peak_hold_ms = 500
-peak_fall_ms = 750
+lift = 0.68 # 0 to 0.8, how far loud notes pull the beads up
+radius = 4.5 # of a bead in pixels, at least 1; narrow chimes cap it
+gain_db = 0 # raise for more movement
+tilt_db = 2.25 # per octave from 1 kHz; higher lifts treble and lowers bass
+smoothing = 1 # 0 to 1, blends neighboring bands
+attack_ms = 96 # to rise 90% of the way; 0 is instant
+release_ms = 210 # to fall 90% of the way
+peak_hold_ms = 500 # how long the upper pin waits before it sinks
+peak_fall_ms = 750 # for the pin to sink from full height

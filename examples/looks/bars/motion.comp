@@ -5,7 +5,7 @@ layout(local_size_x = 96) in;
 struct Spring {
     float envelope, drive, height;
 };
-layout(std430) buffer Motion { Spring springs[3][96][2]; };
+layout(std430) buffer Motion { Spring springs[3][96][2]; }; // view, band, channel
 layout(rgba32f) writeonly uniform image2D levels;
 
 shared vec2 target[96];
@@ -23,6 +23,7 @@ Response response(float duration, float factor) {
 }
 
 float advance(inout Spring spring, float goal, Response up, Response down) {
+    // Aiming 0.055 below zero makes the fall finish instead of creeping.
     spring.envelope = max(goal, (spring.envelope + 0.055) * down.decay - 0.055);
     Response s = spring.envelope >= spring.height ? up : down;
     float offset = spring.drive - spring.envelope;
@@ -44,7 +45,7 @@ void main() {
 
     vec2 db = texelFetch(uDetail, ivec2(i, 0), 0).rg;
     float octave = log2(30.0 / 1000.0) + (float(i) + 0.5) * log2(8000.0 / 30.0) / 96.0;
-    vec2 level = clamp((db + gain + tilt * octave + 60.0) / 46.0, 0.0, 1.0);
+    vec2 level = clamp((db + gain + tilt * octave + 60.0) / 46.0, 0.0, 1.0); // -60 to -14 dB
     target[i] = mix(level, vec2(0.0), lessThanEqual(db, vec2(-120.0)));
     barrier();
 
@@ -52,7 +53,7 @@ void main() {
     vec2 bell =
         (6.0 * target[i] + 4.0 * neighbors + target[max(i - 2, 0)] + target[min(i + 2, 95)]) / 16.0;
     vec2 goal = mix(target[i], bell, clamp(smoothing, 0.0, 1.0));
-    Response up = response(attack, 3.89);
+    Response up = response(attack, 3.89); // 90% of the way after `attack` ms
     Response down = response(release, 5.0);
     visible[i].x = advance(springs[view][i][0], goal.x, up, down);
     visible[i].y = advance(springs[view][i][1], goal.y, up, down);
