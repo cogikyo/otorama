@@ -8,10 +8,14 @@ priv const DOWN: str = """
     out vec3 color;
     void main() {
         vec3 c = texture(src,uv).rgb;
+        if (first) {
+            color = any(isnan(c)) || any(isinf(c)) ? vec3(0.) : c;
+            return;
+        }
         vec2 h = 1./textureSize(src,0);
         vec2 d = vec2(h.x,-h.y);
-        color = first ? c : (4.*c + texture(src,uv-h).rgb + texture(src,uv+h).rgb
-                            + texture(src,uv+d).rgb + texture(src,uv-d).rgb)/8.;
+        color = (4.*c + texture(src,uv-h).rgb + texture(src,uv+h).rgb
+                + texture(src,uv+d).rgb + texture(src,uv-d).rgb)/8.;
     }
     """
 

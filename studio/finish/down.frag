@@ -7,7 +7,7 @@ out vec3 color;
 void main() {
     vec3 c = texture(src, uv).rgb;
     if (first) {
-        color = c;
+        color = any(isnan(c)) || any(isinf(c)) ? vec3(0.0) : c;
         return;
     }
     vec2 h = 1.0 / vec2(textureSize(src, 0));
