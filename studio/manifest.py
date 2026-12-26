@@ -45,6 +45,8 @@ RESERVED = {
     "blend",
     "gradient",
     "curve",
+    "otoramaBand",
+    "otoramaSpline",
     *INPUTS,
     *CONDITIONAL,
 }

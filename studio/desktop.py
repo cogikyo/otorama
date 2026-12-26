@@ -2,12 +2,13 @@ from bisect import bisect_right
 import json
 from pathlib import Path
 import re
+import sys
 
 import moderngl as gl
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from manifest import ROOT
+from manifest import ROOT, fail
 
 BACKGROUNDS = {"dark": "#0d1017", "light": "#f1efe9"}
 ALBUM = ["#11152d", "#455ab6", "#55b4b0", "#f29372", "#ffe0bb"]
@@ -24,7 +25,12 @@ def lightness(rgb):
     return np.array([0.2104542553, 0.7936177850, -0.0040720468]) @ np.cbrt(lms)
 
 
-def palette(colors, cover):
+def palette(colors, cover, path):
+    if not isinstance(colors, list) or len(colors) != 5:
+        fail(f"{path}: album", "expected five #RRGGBB colors")
+    for i, color in enumerate(colors):
+        if not isinstance(color, str) or not re.fullmatch(r"#[a-fA-F0-9]{6}", color):
+            fail(f"{path}: album[{i}]", f"expected #RRGGBB, got {color!r}")
     if cover:
         image = Image.open(cover).convert("RGB")
         image.thumbnail((192, 192))
@@ -32,15 +38,6 @@ def palette(colors, cover):
         samples = [color for _, color in sorted(swatches, reverse=True)]
         rgb = np.array((samples * 5)[:5], "f4") / 255
     else:
-        if not (
-            isinstance(colors, list)
-            and len(colors) == 5
-            and all(
-                isinstance(c, str) and re.fullmatch(r"#[a-fA-F0-9]{6}", c)
-                for c in colors
-            )
-        ):
-            colors = ALBUM
         rgb = np.array([list(bytes.fromhex(c[1:])) for c in colors], "f4") / 255
     return rgb[lightness(rgb).argsort(stable=True)]
 
@@ -91,36 +88,54 @@ def image_texture(ctx, image):
     return tex
 
 
-def tracks(data):
-    workspace = data.get("workspace", [[0, 1]])
-    special = data.get("special", [[0, None]])
-    focus = data.get("focus", [[0, 0]])
+def finite(value):
+    return type(value) in (int, float) and abs(value) <= sys.float_info.max
+
+
+def keyframes(keys, where):
+    if not isinstance(keys, list) or not keys:
+        fail(where, "expected a nonempty array of keyframes")
+    for i, key in enumerate(keys):
+        loc = f"{where}[{i}]"
+        if not isinstance(key, list) or not key or not finite(key[0]):
+            fail(loc, "expected a keyframe with a finite time")
+        if i and key[0] <= keys[i - 1][0]:
+            fail(loc, "keyframe times must increase")
+        yield loc, key
+
+
+def tracks(data, path):
+    def track(name, default):
+        keys = data.get(name, [[0, default]])
+        for loc, key in keyframes(keys, f"{path}: {name}"):
+            if len(key) != 2:
+                fail(loc, "expected [time, value]")
+        if keys[0][0] != 0:
+            fail(f"{path}: {name}[0]", "expected a keyframe at time 0")
+        return keys
+
+    workspace = track("workspace", 1)
+    special = track("special", None)
+    focus = track("focus", 0)
     items = data.get("windows", [])
-    try:
-        for keys in (workspace, special, focus):
-            if (
-                keys[0][0] != 0
-                or any(len(k) != 2 or not np.isfinite(k[0]) for k in keys)
-                or any(a[0] >= b[0] for a, b in zip(keys, keys[1:]))
-            ):
-                raise ValueError
-        seen = set()
-        for item in items:
-            id_ = item["id"]
-            if type(id_) is not int or not 1 <= id_ <= 16777215 or id_ in seen:
-                raise ValueError
-            seen.add(id_)
-            keys = item["keys"] = [k + [1] if len(k) == 5 else k for k in item["keys"]]
-            if not keys or any(
-                len(k) != 6 or not all(np.isfinite(v) for v in k) for k in keys
-            ):
-                raise ValueError
-            if any(a[0] >= b[0] for a, b in zip(keys, keys[1:])):
-                raise ValueError
-            if "workspace" not in item and not item.get("pinned"):
-                raise ValueError
-    except (KeyError, ValueError, TypeError, IndexError):
-        return [[0, 1]], [[0, None]], [[0, 0]], []
+    if not isinstance(items, list):
+        fail(f"{path}: windows", "expected an array")
+    seen = set()
+    for i, item in enumerate(items):
+        where = f"{path}: windows[{i}]"
+        if not isinstance(item, dict):
+            fail(where, "expected a window object")
+        id_ = item.get("id")
+        if type(id_) is not int or not 1 <= id_ <= 16777215 or id_ in seen:
+            fail(f"{where}.id", "expected a unique integer in 1…16777215")
+        seen.add(id_)
+        for loc, key in keyframes(item.get("keys"), f"{where}.keys"):
+            if len(key) not in (5, 6) or not all(map(finite, key[1:])):
+                fail(loc, "expected time, x, y, width, height and optional opacity")
+            if len(key) == 5:
+                key.append(1)
+        if "workspace" not in item and not item.get("pinned"):
+            fail(where, "expected workspace or pinned")
     return workspace, special, focus, items
 
 
@@ -145,11 +160,16 @@ class Desktop:
     def __init__(self, ctx, timeline, cover, enabled, wallpaper):
         self.ctx = ctx
         path = ROOT / "tiled.json" if timeline == "tiled" else Path(timeline)
-        data = {} if timeline == "empty" else json.loads(path.read_text())
+        try:
+            data = {} if timeline == "empty" else json.loads(path.read_text())
+        except json.JSONDecodeError as error:
+            raise ValueError(
+                f"{path}:{error.lineno}:{error.colno}: {error.msg}"
+            ) from error
         if not isinstance(data, dict):
-            raise ValueError(f"{path}: expected a JSON object")
-        self.workspaces, self.special, self.focus, self.items = tracks(data)
-        self.album = palette(data.get("album"), cover)
+            fail(path, "expected a JSON object")
+        self.workspaces, self.special, self.focus, self.items = tracks(data, path)
+        self.album = palette(data.get("album", ALBUM), cover, path)
         self.wallpaper = wallpaper or data.get("wallpaper", "dark")
         if self.wallpaper in BACKGROUNDS:
             image = Image.new("RGB", (1, 1), BACKGROUNDS[self.wallpaper])

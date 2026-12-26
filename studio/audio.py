@@ -21,7 +21,7 @@ def decode(song):
         "-v",
         "error",
         "-i",
-        str(song),
+        str(song.resolve()),
         "-map",
         "0:a:0",
         "-ac",

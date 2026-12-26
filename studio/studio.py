@@ -139,7 +139,7 @@ def encoder(output, size, fps, samples, tail):
             "192k",
             "-movflags",
             "+faststart",
-            str(output),
+            str(output.resolve()),
         ]
         with subprocess.Popen(cmd, stdin=subprocess.PIPE, pass_fds=(fd,)) as proc:
             yield proc.stdin
