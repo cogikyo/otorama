@@ -1,0 +1,323 @@
+namespace otorama.control
+
+pub struct Error { pub message: str }
+
+pub enum Command {
+    Hide
+    Show
+    Reload
+    Set { name: str, param: str, value: otorama.config.Value }
+}
+
+pub struct Request { pub id: u64, pub command: Command }
+
+priv const SEQPACKET: i32 = 5
+priv const SOCKET_FLAGS: i32 = std.os.SOCK_NONBLOCK | std.os.SOCK_CLOEXEC
+priv const MSG_TRUNC: i32 = 0x20
+priv const SO_PEERCRED: i32 = 17
+priv const READ_NS: u64 = 2_000_000_000
+priv const REPLY_NS: u64 = 10_000_000_000
+priv const MAX_PACKET: u64 = 4096
+priv const USAGE: str = "expected: otorama ctl hide|show|reload|set VIEW PARAM VALUE"
+
+@repr(C)
+priv struct Address { family: u16 = 1, path: [u8; 108] = [0; 108] }
+
+@repr(C) @derive(Copy)
+priv struct Credentials { pid: i32 = 0, uid: u32 = 0, gid: u32 = 0 }
+
+@repr(C)
+priv struct Stat {
+    mask: u32 = 0
+    block_size: u32 = 0
+    attributes: u64 = 0
+    links: u32 = 0
+    uid: u32 = 0
+    gid: u32 = 0
+    mode: u16 = 0
+    padding: u16 = 0
+    inode: u64 = 0
+    rest: [u64; 27] = [0; 27]
+}
+
+pub extern service Unix {
+    fn open(path: std.ffi.CStr, flags: i32, ...mode: u32) -> i32 = "open"
+    fn lock(fd: i32, mode: i32) -> i32 = "flock"
+    fn stat(dir: i32, path: std.ffi.CStr, flags: i32, mask: u32, mut stat: Stat) -> i32 fails { std.os.Errno } = "statx"
+    fn chmod(path: std.ffi.CStr, mode: u32) -> i32 = "chmod"
+    fn unlink(path: std.ffi.CStr) -> i32 = "unlink"
+    fn uid() -> u32 = "geteuid"
+    fn socket(family: i32, kind: i32, protocol: i32) -> i32 = "socket"
+    fn bind(fd: i32, addr: Address, size: u32) -> i32 = "bind"
+    fn connect(fd: i32, addr: Address, size: u32) -> i32 fails { std.os.Errno } = "connect"
+    fn listen(fd: i32, backlog: i32) -> i32 = "listen"
+    fn accept(fd: i32, addr: u64, size: u64, flags: i32) -> i32 fails { std.os.Errno } = "accept4"
+    fn peer(fd: i32, level: i32, opt: i32, mut creds: Credentials, mut size: u32) -> i32 = "getsockopt"
+    fn send(fd: i32, packet: [u8], flags: i32) -> i64 = "send"
+    fn recv(fd: i32, mut packet: [u8], flags: i32) -> i64 = "recv"
+    fn close(fd: i32) -> i32 = "close"
+    fn epoll(flags: i32) -> i32 = "epoll_create1"
+    fn register(ep: i32, op: i32, fd: i32, event: std.os.EpollEntry) -> i32 = "epoll_ctl"
+    fn wait(ep: i32, mut event: std.os.EpollEntry, count: i32, timeout: i32) -> i32 fails { std.os.Errno } = "epoll_wait"
+    fn poll(mut fd: std.os.PollFd, count: u64, timeout: i32) -> i32 = "poll"
+}
+
+priv fn stat(path: std.ffi.CStr) -> Option<Stat> needs { Unix } fails { Error } {
+    let s = Stat {}
+    let _ = Unix.stat(-100, path, 0x100, 0x10b, mut s) catch {
+        std.os.Errno { code } if code == std.os.ENOENT => return .None
+        std.os.Errno { code } => fail Error { message: "cannot inspect control path (errno $code)" }
+    }
+    if s.mask & 0x10b != 0x10b { fail Error { message: "cannot verify control path ownership" } }
+    .Some(s)
+}
+
+priv fn endpoint() -> str needs { Unix, std.sys.Env, std.mem.Arena } fails { Error } {
+    let dir = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+    if !dir.starts_with("/") { fail Error { message: "expected an absolute XDG_RUNTIME_DIR" } }
+    let cdir = std.ffi.CStr.from_str(dir) catch { std.Malformed { .. } => fail Error { message: "invalid XDG_RUNTIME_DIR" } }
+    let .Some(s) = stat(cdir)? else { fail Error { message: "$dir: XDG_RUNTIME_DIR not found" } }
+    if s.uid != Unix.uid() || s.mode & 0o170077 != 0o040000 {
+        fail Error { message: "$dir: expected a private runtime directory owned by this user (0700)" }
+    }
+    let path = std.path.join(dir, "otorama.sock")
+    if path.len() > std.os.UNIX_PATH_MAX { fail Error { message: "$path: Unix socket path exceeds 107 bytes" } }
+    path
+}
+
+priv fn address(path: str) -> Address {
+    let addr = Address {}
+    for i in 0..path.len() { addr.path[i] = path.byte(i) }
+    addr
+}
+
+priv fn same_user(fd: i32) -> bool needs { Unix } {
+    let creds = Credentials {}
+    let size: u32 = 12
+    Unix.peer(fd, 1, SO_PEERCRED, mut creds, mut size) == 0 && size == 12 && creds.uid == Unix.uid()
+}
+
+priv fn socket() -> i32 needs { Unix } fails { Error } {
+    let fd = Unix.socket(std.os.AF_UNIX, SEQPACKET | SOCKET_FLAGS, 0)
+    if fd < 0 { fail Error { message: "cannot open Unix control socket" } }
+    fd
+}
+
+priv fn remove_stale(path: std.ffi.CStr, addr: Address) needs { Unix } fails { Error } {
+    let .Some(old) = stat(path)? else { return }
+    if old.mode & 0o170000 != 0o140000 || old.uid != Unix.uid() {
+        fail Error { message: "refusing to replace otorama.sock: expected this user's socket" }
+    }
+    let probe = socket()?
+    defer { let _ = Unix.close(probe) }
+    let _ = Unix.connect(probe, addr, 110) catch {
+        std.os.Errno { code } if code == std.os.ECONNREFUSED => {
+            if Unix.unlink(path) < 0 { fail Error { message: "cannot remove stale otorama.sock" } }
+            return
+        }
+        std.os.Errno { code } => fail Error { message: "cannot confirm stale socket (errno $code)" }
+    }
+    fail Error { message: "another server is listening on otorama.sock" }
+}
+
+@derive(Copy)
+priv struct Peer {
+    fd: i32 = -1
+    id: u64 = 0
+    expires: u64 = 0
+}
+
+pub linear struct Server {
+    priv path: str
+    priv inode: u64
+    priv lock: i32
+    priv listener: i32
+    priv ep: i32
+    priv serial: u64 = 0
+    priv peers: [Peer; 32] = [Peer {}; 32]
+}
+
+pub fn open() -> Server needs { Unix, std.sys.Env } fails { Error } {
+    provide { std.mem.Arena } {
+        let path = endpoint()?
+        let cpath = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => fail Error { message: "invalid socket path" } }
+        let lock_path = std.ffi.CStr.from_str("$path.lock") catch { std.Malformed { .. } => fail Error { message: "invalid lock path" } }
+        let lock = Unix.open(lock_path, 0o2000000 | 0o400000 | 0o4000 | 0o100, 0o600)
+        if lock < 0 { fail Error { message: "cannot open $path.lock" } }
+        errdefer { let _ = Unix.close(lock) }
+        if Unix.lock(lock, 2 | 4) < 0 { fail Error { message: "$path: another otorama server owns the socket" } }
+        let addr = address(path)
+        remove_stale(cpath, addr)?
+        let listener = socket()?
+        errdefer { let _ = Unix.close(listener) }
+        if Unix.bind(listener, addr, 110) < 0 { fail Error { message: "cannot bind $path" } }
+        errdefer { let _ = Unix.unlink(cpath) }
+        let .Some(node) = stat(cpath)? else { fail Error { message: "$path disappeared after bind" } }
+        if Unix.chmod(cpath, 0o600) < 0 || Unix.listen(listener, 32) < 0 {
+            fail Error { message: "cannot listen on private socket $path" }
+        }
+        let ep = Unix.epoll(std.os.EPOLL_CLOEXEC)
+        if ep < 0 { fail Error { message: "cannot open control epoll" } }
+        errdefer { let _ = Unix.close(ep) }
+        let event = std.os.ep_entry_for(std.os.host_cpu(), std.os.EPOLLIN, 0)
+        if Unix.register(ep, std.os.EPOLL_CTL_ADD, listener, event) < 0 {
+            fail Error { message: "cannot poll control socket" }
+        }
+        Server { path, inode: node.inode, lock, listener, ep }
+    }
+}
+
+pub fn Server.fd(s: Server) -> i32 { s.ep }
+
+pub fn Server.deadline(s: Server) -> Option<u64> {
+    let first = std.u64.MAX
+    for p in s.peers {
+        if p.fd >= 0 { first = std.num.min(first, p.expires) }
+    }
+    if first == std.u64.MAX { .None } else { .Some(first) }
+}
+
+pub fn Server.close(move s: Server) needs { Unix } {
+    let Server { ep, listener, lock, peers, path, inode, .. } = move s
+    let _ = Unix.close(ep)
+    for p in peers {
+        if p.fd >= 0 { let _ = Unix.close(p.fd) }
+    }
+    let _ = Unix.close(listener)
+    defer { let _ = Unix.close(lock) }
+    provide { std.mem.Arena } {
+        let cpath = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => return }
+        if (stat(cpath) ?? .None) is .Some(node) && node.inode == inode && node.mode & 0o170000 == 0o140000 {
+            let _ = Unix.unlink(cpath)
+        }
+    }
+}
+
+priv fn finish(fd: i32, error: str) needs { Unix } {
+    let reply = if error.is_empty() { "ok" } else { "error ${error[0..error.floor_char_boundary(std.num.min(error.len(), MAX_PACKET - 6))]}" }
+    let _ = Unix.send(fd, reply, std.os.MSG_NOSIGNAL)
+    let _ = Unix.close(fd)
+}
+
+pub fn Server.reply(mut s: Server, id: u64, error: str) needs { Unix } {
+    if id == 0 { return }
+    for p in mut s.peers {
+        if p.fd >= 0 && p.id == id {
+            finish(p.fd, error)
+            p = Peer {}
+            return
+        }
+    }
+}
+
+priv fn Server.accept(mut s: Server, now_ns: u64) needs { Unix } {
+    let fd = Unix.accept(s.listener, 0, 0, SOCKET_FLAGS) catch { std.os.Errno { .. } => return }
+    if !same_user(fd) {
+        let _ = Unix.close(fd)
+        return
+    }
+    for i in 0..s.peers.len() {
+        if s.peers[i].fd >= 0 { continue }
+        let event = std.os.ep_entry_for(std.os.host_cpu(), std.os.EPOLLIN | std.os.EPOLLONESHOT, i + 1)
+        if Unix.register(s.ep, std.os.EPOLL_CTL_ADD, fd, event) < 0 {
+            finish(fd, "cannot poll control client")
+            return
+        }
+        s.peers[i] = Peer { fd, expires: now_ns + READ_NS }
+        return
+    }
+    finish(fd, "too many control clients")
+}
+
+priv fn command(args: [str]) -> Command fails { Error } {
+    if args.len() == 1 {
+        match args[0] {
+            "hide" => return .Hide
+            "show" => return .Show
+            "reload" => return .Reload
+            _ => fail Error { message: USAGE }
+        }
+    }
+    if args.len() != 4 || args[0] != "set" || args[1].is_empty() || args[2].is_empty() {
+        fail Error { message: USAGE }
+    }
+    let .Some(value) = otorama.config.parse_value(args[3]) else {
+        fail Error { message: "expected a finite number or #RRGGBB" }
+    }
+    .Set { name: args[1].clone(), param: args[2].clone(), value }
+}
+
+priv fn receive(fd: i32) -> str needs { Unix } fails { Error } {
+    let buf: [u8; 4096] = [0; 4096]
+    let n = Unix.recv(fd, mut buf, MSG_TRUNC)
+    if n <= 0 { fail Error { message: "control connection closed without a message" } }
+    if n.to_u64() > MAX_PACKET { fail Error { message: "control message exceeds 4096 bytes" } }
+    std.text.from_utf8_slice(buf[0..n.to_u64()]) catch {
+        std.Malformed { .. } => fail Error { message: "expected UTF-8 control message" }
+    }
+}
+
+pub fn Server.next(mut s: Server, now_ns: u64) -> Option<Request> needs { Unix } fails { Error } {
+    for p in mut s.peers {
+        if p.fd >= 0 && p.expires <= now_ns {
+            finish(p.fd, "control request timed out")
+            p = Peer {}
+        }
+    }
+    for _ in 0..8 {
+        let event = std.os.EpollEntry { words: [0; 4] }
+        let n = Unix.wait(s.ep, mut event, 1, 0) catch {
+            std.os.Errno { code } if code == std.os.EINTR => return .None
+            std.os.Errno { code } => fail Error { message: "control epoll failed (errno $code)" }
+        }
+        if n == 0 { return .None }
+        let slot = event.words[std.os.epoll_layout(std.os.host_cpu()).data_at].to_u64()
+        if slot == 0 {
+            s.accept(now_ns)
+            continue
+        }
+        let i = slot - 1
+        let fd = s.peers[i].fd
+        let cmd = try {
+            let packet = receive(fd)?
+            command(packet.split("\0"))?
+        } catch {
+            Error { message } => {
+                finish(fd, message)
+                s.peers[i] = Peer {}
+                continue
+            }
+        }
+        s.serial += 1
+        s.peers[i].id = s.serial
+        s.peers[i].expires = now_ns + REPLY_NS
+        return .Some(Request { id: s.serial, command: cmd })
+    }
+    .None
+}
+
+pub fn ctl(args: [str]) needs { Unix, std.sys.Env } fails { Error } {
+    let _ = command(args)?
+    let packet = ""
+    for arg in args {
+        if !packet.is_empty() { packet.push("\0") }
+        if arg.len() + packet.len() > MAX_PACKET { fail Error { message: "control message exceeds 4096 bytes" } }
+        packet.push(arg)
+    }
+    let path = provide { std.mem.Arena } { endpoint()? }
+    let fd = socket()?
+    defer { let _ = Unix.close(fd) }
+    let _ = Unix.connect(fd, address(path), 110) catch {
+        std.os.Errno { code } => fail Error { message: "cannot connect to $path (errno $code)" }
+    }
+    if !same_user(fd) { fail Error { message: "$path: unexpected server user" } }
+    if Unix.send(fd, packet, std.os.MSG_NOSIGNAL) != packet.len().to_i64() {
+        fail Error { message: "failed to send control request" }
+    }
+    let poll = std.os.PollFd { fd, events: 1, revents: 0 }
+    if Unix.poll(mut poll, 1, 10_000) <= 0 { fail Error { message: "no control acknowledgement within 10 seconds" } }
+    let reply = receive(fd)?
+    if reply == "ok" { return }
+    if reply.starts_with("error ") { fail Error { message: reply[6..reply.len()].clone() } }
+    fail Error { message: "unexpected otorama control reply" }
+}
