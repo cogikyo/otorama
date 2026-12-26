@@ -6,6 +6,8 @@ priv const HOP: u64 = 256
 priv const SIZE: u64 = 512
 priv const OCTAVES: u64 = 5
 priv const HISTORY: u64 = 512
+priv const ONSET_HOLD: u64 = 20
+priv const ONSET_FLOOR: f32 = -85.0
 
 @derive(Copy)
 priv struct Stereo {
@@ -148,6 +150,8 @@ pub struct Engine {
     priv fill: u64 = 0
     priv tail: u64 = 0
     priv baseline: f32 = 0.0
+    priv groups: Vec<f32>
+    priv settle: u64 = 0
     priv peak: f32 = 0.0
     priv fired: bool = false
     priv correction: f32 = 0.0
@@ -166,6 +170,7 @@ pub fn Engine.new() -> Engine {
     }
     Engine {
         octaves, history
+        groups: Vec.filled(std.num.min(12, BANDS), ONSET_FLOOR)
         fft: Transform {
             hann
             re: Vec.filled(SIZE, 0.0)
@@ -183,7 +188,8 @@ priv fn Engine.clear_input(mut e: Engine) {
     e.fill = 0
     e.phase = 0
     e.tail = 0
-    e.baseline = 0.0
+    for db in mut e.groups { db = ONSET_FLOOR }
+    e.settle = ONSET_HOLD
     e.peak = 0.0
     e.fired = false
 }
@@ -192,12 +198,32 @@ pub fn Engine.reset(mut e: Engine) {
     e.generation += 1
     e.count = 0
     e.end_ns = 0
+    e.baseline = 0.0
     e.correction = 0.0
     e.clear_input()
 }
 
-priv fn Engine.record(mut e: Engine, at: u64, block_ms: f32, hit: f32, spectrum: bool) {
+priv fn Engine.onset(mut e: Engine) -> f32 {
+    let rise: f32 = 0.0
+    let n = e.groups.len()
+    for g in 0..n {
+        let start = g * BANDS / n
+        let end = (g + 1) * BANDS / n
+        let db: f32 = 0.0
+        for i in start..end {
+            let peak = std.f32.max(e.fft.levels[2 * i], e.fft.levels[2 * i + 1])
+            db += std.f32.max(ONSET_FLOOR, peak)
+        }
+        let delta = db / (end - start).to_f32() - e.groups[g]
+        e.groups[g] += delta / 3.0
+        rise = std.f32.max(rise, delta)
+    }
+    if e.settle == 0 && e.peak > 0.001 && rise > 7.0 { std.f32.min(1.0, rise / 20.0) } else { 0.0 }
+}
+
+priv fn Engine.record(mut e: Engine, at: u64, block_ms: f32, impulse: f32, spectrum: bool) {
     let slot = e.count % HISTORY
+    let hit = impulse
     if spectrum {
         for x in mut e.fft.levels { x = 0.0 }
         for o in e.octaves { e.fft.add(o) }
@@ -206,8 +232,9 @@ priv fn Engine.record(mut e: Engine, at: u64, block_ms: f32, hit: f32, spectrum:
             x = 20.0 * x.log10()
             peak_db = std.f32.max(peak_db, x)
         }
+        hit = std.f32.max(hit, e.onset())
         if peak_db < -120.0 && hit == 0.0 { return }
-        if e.peak > 0.0 && peak_db > -85.0 {
+        if e.peak > 0.0 && peak_db > -60.0 {
             let target = std.f32.min(24.0, -20.0 - peak_db)
             let step = 6.0206 * 1000.0 * HOP.to_f32() / RATE.to_f32()
             e.correction += std.f32.clamp(target - e.correction, -step / 600.0, step / 11000.0)
@@ -215,6 +242,7 @@ priv fn Engine.record(mut e: Engine, at: u64, block_ms: f32, hit: f32, spectrum:
         e.history[slot].correction = e.correction
         std.mem.swap(mut e.fft.levels, mut e.history[slot].db)
     }
+    if hit > 0.0 { e.settle = ONSET_HOLD }
     e.history[slot].at = at
     e.history[slot].block_ms = block_ms
     e.history[slot].hit = hit
@@ -229,6 +257,7 @@ priv fn clean(x: f32) -> f32 {
 pub fn Engine.push(mut e: Engine, pcm: [f32], end_ns: u64) {
     let frames = pcm.len() / 2
     if frames == 0 { return }
+    if end_ns < e.end_ns { e.reset() }
     let start = end_ns.saturating_sub(frames * 1000000000 / RATE)
     if start.saturating_sub(e.end_ns) > 50000000 && e.tail > 0 { e.clear_input() }
     let total_ns = (e.phase + frames) * 1000000000 / RATE
@@ -239,7 +268,7 @@ pub fn Engine.push(mut e: Engine, pcm: [f32], end_ns: u64) {
         for i in offset..stop {
             let sample = Stereo { l: clean(pcm[2 * i]), r: clean(pcm[2 * i + 1]) }
             let level = std.f32.max(sample.l.abs(), sample.r.abs())
-            if level > 0.0 {
+            if level > 7.0e-5 {
                 e.peak = std.f32.max(e.peak, level)
                 let span = (SIZE + 4 * KAISER_HALFBAND.len()) << (OCTAVES - 1)
                 e.tail = 1 + (span + HOP - 1) / HOP
@@ -255,8 +284,8 @@ pub fn Engine.push(mut e: Engine, pcm: [f32], end_ns: u64) {
         e.fill += stop - offset
         offset = stop
         let full = e.fill == HOP
-        let hit = if !e.fired && e.peak > 0.001 {
-            std.f32.max(0.0, 1.0 - std.f32.max(0.001, e.baseline * 1.5) / e.peak)
+        let hit = if !e.fired && e.peak > std.f32.max(0.001, 2.0 * e.baseline) {
+            1.0 - std.f32.max(0.001, e.baseline) / e.peak
         } else { 0.0 }
         if hit > 0.0 || (full && e.tail > 0) {
             let hop_ns = (e.phase + stop) * 1000000000 / RATE
@@ -267,6 +296,7 @@ pub fn Engine.push(mut e: Engine, pcm: [f32], end_ns: u64) {
         if full {
             e.fill = 0
             e.tail = e.tail.saturating_sub(1)
+            e.settle = e.settle.saturating_sub(1)
             e.baseline = if e.tail == 0 { 0.0 } else { std.f32.max(e.peak, e.baseline * 0.95) }
             e.peak = 0.0
             e.fired = false
