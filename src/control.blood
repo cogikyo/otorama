@@ -13,72 +13,30 @@ pub struct Request { pub id: u64, pub command: Command }
 
 priv const SEQPACKET: i32 = 5
 priv const SOCKET_FLAGS: i32 = std.os.SOCK_NONBLOCK | std.os.SOCK_CLOEXEC
-priv const MSG_TRUNC: i32 = 0x20
-priv const SO_PEERCRED: i32 = 17
 priv const READ_NS: u64 = 2_000_000_000
 priv const REPLY_NS: u64 = 10_000_000_000
-priv const HIDE_NS: u64 = 450_000_000
+priv const HIDE_NS: u64 = 440_000_000
+priv const START_NS: u64 = 60_000_000
 priv const MAX_PACKET: u64 = 4096
+priv const OVERFLOW: u64 = 32
 priv const USAGE: str = "expected: otorama ctl hide|show|reload|set VIEW PARAM VALUE"
 
 @repr(C)
 priv struct Address { family: u16 = 1, path: [u8; 108] = [0; 108] }
 
-@repr(C) @derive(Copy)
-priv struct Credentials { pid: i32 = 0, uid: u32 = 0, gid: u32 = 0 }
-
-@repr(C)
-priv struct Stat {
-    mask: u32 = 0
-    block_size: u32 = 0
-    attributes: u64 = 0
-    links: u32 = 0
-    uid: u32 = 0
-    gid: u32 = 0
-    mode: u16 = 0
-    padding: u16 = 0
-    inode: u64 = 0
-    rest: [u64; 27] = [0; 27]
-}
-
-pub extern service Unix {
-    fn open(path: std.ffi.CStr, flags: i32, ...mode: u32) -> i32 = "open"
-    fn lock(fd: i32, mode: i32) -> i32 = "flock"
-    fn stat(dir: i32, path: std.ffi.CStr, flags: i32, mask: u32, mut stat: Stat) -> i32 fails { std.os.Errno } = "statx"
+priv extern service Local {
     fn chmod(path: std.ffi.CStr, mode: u32) -> i32 = "chmod"
-    fn unlink(path: std.ffi.CStr) -> i32 = "unlink"
-    fn uid() -> u32 = "geteuid"
-    fn socket(family: i32, kind: i32, protocol: i32) -> i32 = "socket"
     fn bind(fd: i32, addr: Address, size: u32) -> i32 = "bind"
     fn connect(fd: i32, addr: Address, size: u32) -> i32 fails { std.os.Errno } = "connect"
-    fn listen(fd: i32, backlog: i32) -> i32 = "listen"
-    fn accept(fd: i32, addr: u64, size: u64, flags: i32) -> i32 fails { std.os.Errno } = "accept4"
-    fn peer(fd: i32, level: i32, opt: i32, mut creds: Credentials, mut size: u32) -> i32 = "getsockopt"
-    fn send(fd: i32, packet: [u8], flags: i32) -> i64 = "send"
-    fn recv(fd: i32, mut packet: [u8], flags: i32) -> i64 = "recv"
-    fn close(fd: i32) -> i32 = "close"
-    fn epoll(flags: i32) -> i32 = "epoll_create1"
-    fn register(ep: i32, op: i32, fd: i32, event: std.os.EpollEntry) -> i32 = "epoll_ctl"
-    fn wait(ep: i32, mut event: std.os.EpollEntry, count: i32, timeout: i32) -> i32 fails { std.os.Errno } = "epoll_wait"
-    fn poll(mut fd: std.os.PollFd, count: u64, timeout: i32) -> i32 = "poll"
 }
 
-priv fn stat(path: std.ffi.CStr) -> Option<Stat> needs { Unix } fails { Error } {
-    let s = Stat {}
-    let _ = Unix.stat(-100, path, 0x100, 0x10b, mut s) catch {
-        std.os.Errno { code } if code == std.os.ENOENT => return .None
-        std.os.Errno { code } => fail Error { message: "cannot inspect control path (errno $code)" }
-    }
-    if s.mask & 0x10b != 0x10b { fail Error { message: "cannot verify control path ownership" } }
-    .Some(s)
-}
+pub bundle Unix = { Local, std.os.Libc, std.os.EpollSys }
 
-priv fn endpoint() -> str needs { Unix, std.sys.Env, std.mem.Arena } fails { Error } {
+priv fn endpoint() -> str needs { std.os.Libc, std.sys.Env } fails { Error } {
     let dir = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
     if !dir.starts_with("/") { fail Error { message: "expected an absolute XDG_RUNTIME_DIR" } }
-    let cdir = std.ffi.CStr.from_str(dir) catch { std.Malformed { .. } => fail Error { message: "invalid XDG_RUNTIME_DIR" } }
-    let .Some(s) = stat(cdir)? else { fail Error { message: "$dir: XDG_RUNTIME_DIR not found" } }
-    if s.uid != Unix.uid() || s.mode & 0o170077 != 0o040000 {
+    let s = std.os.lstat(dir) catch { e => fail Error { message: "$dir: cannot inspect XDG_RUNTIME_DIR ($e)" } }
+    if std.os.current_euid() != .Some(std.sys.stat_uid(s)) || std.sys.stat_mode(s) & 0o170077 != 0o040000 {
         fail Error { message: "$dir: expected a private runtime directory owned by this user (0700)" }
     }
     let path = std.path.join(dir, "otorama.sock")
@@ -92,43 +50,81 @@ priv fn address(path: str) -> Address {
     addr
 }
 
-priv fn same_user(fd: i32) -> bool needs { Unix } {
-    let creds = Credentials {}
-    let size: u32 = 12
-    Unix.peer(fd, 1, SO_PEERCRED, mut creds, mut size) == 0 && size == 12 && creds.uid == Unix.uid()
+priv fn same_user(fd: std.os.Fd) -> bool needs { std.os.Libc } {
+    let peer = std.os.unix_peer(fd) catch { std.os.Errno { .. } => return false }
+    std.os.current_euid() == .Some(peer.uid())
 }
 
-priv fn socket() -> i32 needs { Unix } fails { Error } {
-    let fd = Unix.socket(std.os.AF_UNIX, SEQPACKET | SOCKET_FLAGS, 0)
-    if fd < 0 { fail Error { message: "cannot open Unix control socket" } }
-    fd
-}
-
-priv fn acquire(path: str) -> i32 needs { Unix, std.mem.Arena } fails { Error } {
-    let lock_path = std.ffi.CStr.from_str("$path.lock") catch { std.Malformed { .. } => fail Error { message: "invalid lock path" } }
-    let lock = Unix.open(lock_path, 0o2000000 | 0o400000 | 0o4000 | 0o100, 0o600)
-    if lock < 0 { fail Error { message: "cannot open $path.lock" } }
-    errdefer { let _ = Unix.close(lock) }
-    if Unix.lock(lock, 2 | 4) < 0 { fail Error { message: "$path: another otorama server owns the socket" } }
-    let .Some(node) = stat(lock_path)? else { fail Error { message: "missing $path.lock" } }
-    if node.uid != Unix.uid() || node.mode & 0o170077 != 0o100000 {
-        fail Error { message: "$path.lock: expected a private regular lock file" }
+priv fn socket() -> std.os.Fd needs { std.os.Libc } fails { Error } {
+    let raw = std.os.Libc.socket(std.os.AF_UNIX, SEQPACKET | SOCKET_FLAGS, 0) catch {
+        e => fail Error { message: "cannot open Unix control socket ($e)" }
     }
-    lock
+    std.os.from_raw(raw)
 }
 
-priv fn stale(path: std.ffi.CStr, addr: Address) -> bool needs { Unix } fails { Error } {
-    let .Some(old) = stat(path)? else { return false }
-    if old.mode & 0o170000 != 0o140000 || old.uid != Unix.uid() {
+priv fn wait(fd: i32, deadline: u64) -> bool needs { std.os.Libc } fails { Error } {
+    let poll = std.os.poll_batch(fd, std.os.POLLIN)
+    loop {
+        let ms = std.os.remaining_ms(deadline, std.perf.now_ns())
+        if ms == 0 { return false }
+        let n = std.os.Libc.poll(mut poll, std.ffi.CNfds.from_u64(1), ms) catch {
+            std.os.Errno { code } if code == std.os.EINTR => continue
+            e => fail Error { message: "cannot poll control socket ($e)" }
+        }
+        return n > 0
+    }
+}
+
+priv fn retry(deadline: u64) -> bool needs { std.os.Libc } fails { Error } {
+    let _ = wait(-1, std.num.min(deadline, std.perf.now_ns() + 4_000_000))?
+    std.perf.now_ns() < deadline
+}
+
+priv fn acquire(path: str) -> Option<std.os.Fd> needs { std.os.Libc } fails { Error } {
+    let name = "$path.lock"
+    let lock = std.os.lock_file(name) catch {
+        std.os.Errno { code } if code == std.os.EAGAIN => return .None
+        e => fail Error { message: "cannot lock $name ($e)" }
+    }
+    errdefer std.os.close_quiet(move lock)
+    let node = std.os.lstat(name) catch { e => fail Error { message: "cannot inspect $name ($e)" } }
+    if std.os.current_euid() != .Some(std.sys.stat_uid(node)) || std.sys.stat_mode(node) & 0o170077 != 0o100000 {
+        fail Error { message: "$name: expected a private regular lock file" }
+    }
+    .Some(move lock)
+}
+
+priv fn connect(addr: Address, deadline: u64) -> Option<std.os.Fd> needs { Unix } fails { Error } {
+    loop {
+        let fd = socket()?
+        let result = try Local.connect(fd.borrow().raw_fd(), addr, 110)
+        if result is .Ok(_) { return .Some(move fd) }
+        std.os.close_quiet(move fd)
+        if result is .Err(e) {
+            if e.code == std.os.ENOENT || e.code == std.os.ECONNREFUSED { return .None }
+            if e.code == std.os.EINTR && std.perf.now_ns() < deadline { continue }
+            if e.code == std.os.EAGAIN {
+                if retry(deadline)? { continue }
+                fail Error { message: "timed out waiting for the control socket to accept a connection" }
+            }
+            fail Error { message: "cannot connect to otorama.sock ($e)" }
+        }
+    }
+}
+
+priv fn stale(path: str, addr: Address, deadline: u64) -> bool needs { Unix } fails { Error } {
+    let old = std.os.lstat(path) catch {
+        std.os.Errno { code } if code == std.os.ENOENT => return false
+        e => fail Error { message: "cannot inspect $path ($e)" }
+    }
+    if std.sys.stat_mode(old) & 0o170000 != 0o140000 || std.os.current_euid() != .Some(std.sys.stat_uid(old)) {
         fail Error { message: "refusing to replace otorama.sock: expected this user's socket" }
     }
-    let probe = socket()?
-    defer { let _ = Unix.close(probe) }
-    let _ = Unix.connect(probe, addr, 110) catch {
-        std.os.Errno { code } if code == std.os.ECONNREFUSED => return true
-        std.os.Errno { code } => fail Error { message: "cannot confirm stale socket (errno $code)" }
+    if move connect(addr, deadline)? is .Some(probe) {
+        std.os.close_quiet(move probe)
+        fail Error { message: "another server is listening on otorama.sock" }
     }
-    fail Error { message: "another server is listening on otorama.sock" }
+    true
 }
 
 @derive(Copy)
@@ -141,40 +137,45 @@ priv struct Peer {
 pub linear struct Server {
     priv path: str
     priv inode: u64
-    priv lock: i32
-    priv listener: i32
+    priv lock: std.os.Fd
+    priv listener: std.os.Fd
     priv ep: i32
     priv serial: u64 = 0
-    priv peers: [Peer; 32] = [Peer {}; 32]
+    priv peers: [Peer; 33] = [Peer {}; 33]
 }
 
 pub fn open() -> Server needs { Unix, std.sys.Env } fails { Error } {
-    provide { std.mem.Arena } {
-        let path = endpoint()?
-        let cpath = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => fail Error { message: "invalid socket path" } }
-        let lock = acquire(path)?
-        errdefer { let _ = Unix.close(lock) }
-        let addr = address(path)
-        if stale(cpath, addr)? && Unix.unlink(cpath) < 0 {
-            fail Error { message: "cannot remove stale otorama.sock" }
-        }
-        let listener = socket()?
-        errdefer { let _ = Unix.close(listener) }
-        if Unix.bind(listener, addr, 110) < 0 { fail Error { message: "cannot bind $path" } }
-        errdefer { let _ = Unix.unlink(cpath) }
-        let .Some(node) = stat(cpath)? else { fail Error { message: "$path disappeared after bind" } }
-        if Unix.chmod(cpath, 0o600) < 0 || Unix.listen(listener, 32) < 0 {
-            fail Error { message: "cannot listen on private socket $path" }
-        }
-        let ep = Unix.epoll(std.os.EPOLL_CLOEXEC)
-        if ep < 0 { fail Error { message: "cannot open control epoll" } }
-        errdefer { let _ = Unix.close(ep) }
-        let event = std.os.ep_entry_for(std.os.host_cpu(), std.os.EPOLLIN, 0)
-        if Unix.register(ep, std.os.EPOLL_CTL_ADD, listener, event) < 0 {
-            fail Error { message: "cannot poll control socket" }
-        }
-        Server { path, inode: node.inode, lock, listener, ep }
+    let deadline = std.perf.now_ns() + START_NS
+    let path = endpoint()?
+    let lock = loop {
+        if move acquire(path)? is .Some(held) { break move held }
+        if !retry(deadline)? { fail Error { message: "$path: another otorama server owns the socket" } }
     }
+    errdefer std.os.close_quiet(move lock)
+    let addr = address(path)
+    if stale(path, addr, deadline)? {
+        std.os.unlink(path) catch { e => fail Error { message: "cannot remove stale $path ($e)" } }
+    }
+    let listener = socket()?
+    errdefer std.os.close_quiet(move listener)
+    let raw = listener.borrow().raw_fd()
+    if Local.bind(raw, addr, 110) < 0 { fail Error { message: "cannot bind $path" } }
+    errdefer { let _ = try std.os.unlink(path) }
+    let node = std.os.lstat(path) catch { e => fail Error { message: "cannot inspect $path ($e)" } }
+    let mode = provide { std.mem.Arena } {
+        let cpath = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => fail Error { message: "invalid socket path" } }
+        Local.chmod(cpath, 0o600)
+    }
+    if mode < 0 || (std.os.Libc.listen(raw, 32) ?? -1) < 0 {
+        fail Error { message: "cannot listen on private socket $path" }
+    }
+    let ep = std.os.EpollSys.epoll_create1(std.os.EPOLL_CLOEXEC) catch {
+        e => fail Error { message: "cannot open control epoll ($e)" }
+    }
+    errdefer { std.os.close_quiet(std.os.from_raw(ep)) }
+    let event = std.os.ep_entry_for(std.os.host_cpu(), std.os.EPOLLIN, 0)
+    if std.os.ep_ctl(ep, std.os.EPOLL_CTL_ADD, raw, event) != 0 { fail Error { message: "cannot poll control socket" } }
+    Server { path, inode: std.sys.stat_ino(node), lock: move lock, listener: move listener, ep }
 }
 
 pub fn Server.fd(s: Server) -> i32 { s.ep }
@@ -189,54 +190,59 @@ pub fn Server.deadline(s: Server) -> Option<u64> {
 
 pub fn Server.close(move s: Server) needs { Unix } {
     let Server { ep, listener, lock, peers, path, inode, .. } = move s
-    let _ = Unix.close(ep)
+    std.os.close_quiet(std.os.from_raw(ep))
     for p in peers {
-        if p.fd >= 0 { let _ = Unix.close(p.fd) }
+        if p.fd >= 0 { std.os.close_quiet(std.os.from_raw(p.fd)) }
     }
-    let _ = Unix.close(listener)
-    defer { let _ = Unix.close(lock) }
-    provide { std.mem.Arena } {
-        let cpath = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => return }
-        if (stat(cpath) ?? .None) is .Some(node) && node.inode == inode && node.mode & 0o170000 == 0o140000 {
-            let _ = Unix.unlink(cpath)
-        }
+    std.os.close_quiet(move listener)
+    defer std.os.close_quiet(move lock)
+    let node = std.os.lstat(path) catch { std.os.Errno { .. } => return }
+    if std.sys.stat_ino(node) == inode && std.sys.stat_mode(node) & 0o170000 == 0o140000 {
+        std.os.unlink(path) catch { std.os.Errno { .. } => return }
     }
 }
 
-priv fn finish(fd: i32, error: str) needs { Unix } {
+priv fn finish(move fd: std.os.Fd, error: str) needs { std.os.Libc } {
     let reply = if error.is_empty() { "ok" } else { "error ${error[0..error.floor_char_boundary(std.num.min(error.len(), MAX_PACKET - 6))]}" }
-    let _ = Unix.send(fd, reply, std.os.MSG_NOSIGNAL)
-    let _ = Unix.close(fd)
+    let _ = std.os.send(fd, reply) ?? 0
+    std.os.close_quiet(move fd)
 }
 
 pub fn Server.reply(mut s: Server, id: u64, error: str) needs { Unix } {
     if id == 0 { return }
     for p in mut s.peers {
         if p.fd >= 0 && p.id == id {
-            finish(p.fd, error)
+            finish(std.os.from_raw(p.fd), error)
             p = Peer {}
             return
         }
     }
 }
 
-priv fn Server.accept(mut s: Server, now_ns: u64) needs { Unix } {
-    let fd = Unix.accept(s.listener, 0, 0, SOCKET_FLAGS) catch { std.os.Errno { .. } => return }
-    if !same_user(fd) {
-        let _ = Unix.close(fd)
-        return
+priv fn Server.listen(s: Server, enabled: bool) needs { Unix } fails { Error } {
+    let event = std.os.ep_entry_for(std.os.host_cpu(), if enabled { std.os.EPOLLIN } else { 0 }, 0)
+    if std.os.ep_ctl(s.ep, std.os.EPOLL_CTL_MOD, s.listener.borrow().raw_fd(), event) != 0 {
+        fail Error { message: "cannot change control socket readiness" }
     }
+}
+
+priv fn Server.accept(mut s: Server, now_ns: u64) needs { Unix } fails { Error } {
     for i in 0..s.peers.len() {
         if s.peers[i].fd >= 0 { continue }
-        let event = std.os.ep_entry_for(std.os.host_cpu(), std.os.EPOLLIN | std.os.EPOLLONESHOT, i + 1)
-        if Unix.register(s.ep, std.os.EPOLL_CTL_ADD, fd, event) < 0 {
-            finish(fd, "cannot poll control client")
+        let fd = std.os.accept_nonblocking(s.listener) catch { std.os.Errno { .. } => return }
+        if !same_user(fd) {
+            std.os.close_quiet(move fd)
             return
         }
-        s.peers[i] = Peer { fd, expires: now_ns + READ_NS }
+        let event = std.os.ep_entry_for(std.os.host_cpu(), std.os.EPOLLIN | std.os.EPOLLONESHOT, i + 1)
+        if std.os.ep_ctl(s.ep, std.os.EPOLL_CTL_ADD, fd.borrow().raw_fd(), event) != 0 {
+            finish(move fd, "cannot poll control client")
+            return
+        }
+        s.peers[i] = Peer { fd: std.os.into_raw(move fd), expires: now_ns + READ_NS }
+        if i == OVERFLOW { s.listen(false)? }
         return
     }
-    finish(fd, "too many control clients")
 }
 
 priv fn command(args: [str]) -> Command fails { Error } {
@@ -257,48 +263,53 @@ priv fn command(args: [str]) -> Command fails { Error } {
     .Set { name: args[1].clone(), param: args[2].clone(), value }
 }
 
-priv fn receive(fd: i32) -> str needs { Unix } fails { Error } {
-    let buf: [u8; 4096] = [0; 4096]
-    let n = Unix.recv(fd, mut buf, MSG_TRUNC)
-    if n <= 0 { fail Error { message: "control connection closed without a message" } }
-    if n.to_u64() > MAX_PACKET { fail Error { message: "control message exceeds 4096 bytes" } }
-    std.text.from_utf8_slice(buf[0..n.to_u64()]) catch {
+priv fn receive(fd: std.os.Fd) -> str needs { std.os.Libc } fails { Error } {
+    let buf: [u8; 4097] = [0; 4097]
+    let n = std.os.recv(fd, mut buf) catch { e => fail Error { message: "cannot receive control packet ($e)" } }
+    if n == 0 { fail Error { message: "control connection closed without a message" } }
+    if n > MAX_PACKET { fail Error { message: "control message exceeds 4096 bytes" } }
+    std.text.from_utf8_slice(buf[0..n]) catch {
         std.Malformed { .. } => fail Error { message: "expected UTF-8 control message" }
     }
 }
 
 pub fn Server.next(mut s: Server, now_ns: u64) -> Option<Request> needs { Unix } fails { Error } {
-    for p in mut s.peers {
+    for i in 0..s.peers.len() {
+        let p = s.peers[i]
         if p.fd >= 0 && p.expires <= now_ns {
-            finish(p.fd, "control request timed out")
-            p = Peer {}
+            finish(std.os.from_raw(p.fd), "control request timed out")
+            s.peers[i] = Peer {}
+            if i == OVERFLOW { s.listen(true)? }
         }
     }
+    let events = std.os.EpollEvents { words: [0; 256] }
     for _ in 0..8 {
-        let event = std.os.EpollEntry { words: [0; 4] }
-        let n = Unix.wait(s.ep, mut event, 1, 0) catch {
-            std.os.Errno { code } if code == std.os.EINTR => return .None
+        let n = std.os.EpollSys.epoll_wait(s.ep, mut events, 1, 0) catch {
+            std.os.Errno { code } if code == std.os.EINTR => continue
             std.os.Errno { code } => fail Error { message: "control epoll failed (errno $code)" }
         }
         if n == 0 { return .None }
-        let slot = event.words[std.os.epoll_layout(std.os.host_cpu()).data_at].to_u64()
+        let slot = std.os.ep_event_data(events, std.os.epoll_layout(std.os.host_cpu()), 0)
         if slot == 0 {
-            s.accept(now_ns)
+            s.accept(now_ns)?
             continue
         }
         let i = slot - 1
-        let fd = s.peers[i].fd
+        if i == OVERFLOW { s.listen(true)? }
+        let fd = std.os.from_raw(s.peers[i].fd)
         let cmd = try {
             let packet = receive(fd)?
+            if i == OVERFLOW { fail Error { message: "too many control clients" } }
             command(packet.split("\0"))?
         } catch {
             Error { message } => {
-                finish(fd, message)
+                finish(move fd, message)
                 s.peers[i] = Peer {}
                 continue
             }
         }
         s.serial += 1
+        s.peers[i].fd = std.os.into_raw(move fd)
         s.peers[i].id = s.serial
         s.peers[i].expires = now_ns + if cmd is .Hide { HIDE_NS } else { REPLY_NS }
         return .Some(Request { id: s.serial, command: cmd })
@@ -315,28 +326,24 @@ pub fn ctl(args: [str]) needs { Unix, std.sys.Env } fails { Error } {
         if arg.len() + packet.len() > MAX_PACKET { fail Error { message: "control message exceeds 4096 bytes" } }
         packet.push(arg)
     }
-    let path = provide { std.mem.Arena } { endpoint()? }
-    let fd = socket()?
-    defer { let _ = Unix.close(fd) }
-    let _ = Unix.connect(fd, address(path), 110) catch {
-        std.os.Errno { code } if hide && (code == std.os.ENOENT || code == std.os.ECONNREFUSED) => {
-            provide { std.mem.Arena } {
-                let lock = acquire(path)?
-                defer { let _ = Unix.close(lock) }
-                let cpath = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => fail Error { message: "invalid socket path" } }
-                let _ = stale(cpath, address(path))?
-                return
-            }
+    let path = endpoint()?
+    let addr = address(path)
+    let fd = loop {
+        if move connect(addr, deadline)? is .Some(client) { break move client }
+        if !hide { fail Error { message: "cannot connect to $path" } }
+        if move acquire(path)? is .Some(lock) {
+            defer std.os.close_quiet(move lock)
+            let _ = stale(path, addr, deadline)?
+            return
         }
-        std.os.Errno { code } => fail Error { message: "cannot connect to $path (errno $code)" }
+        if !retry(deadline)? { fail Error { message: "$path: another otorama server owns the socket but is unreachable" } }
     }
+    defer std.os.close_quiet(move fd)
     if !same_user(fd) { fail Error { message: "$path: unexpected server user" } }
-    if Unix.send(fd, packet, std.os.MSG_NOSIGNAL) != packet.len().to_i64() {
+    if (std.os.send(fd, packet) ?? 0) != packet.len() {
         fail Error { message: "failed to send control request" }
     }
-    let poll = std.os.PollFd { fd, events: 1, revents: 0 }
-    let now = std.perf.now_ns()
-    if now >= deadline || Unix.poll(mut poll, 1, ((deadline - now) / 1_000_000).to_i32()) <= 0 {
+    if !wait(fd.borrow().raw_fd(), deadline)? {
         fail Error { message: "timed out waiting for control acknowledgement" }
     }
     let reply = receive(fd)?
