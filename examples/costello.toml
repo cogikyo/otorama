@@ -1,0 +1,77 @@
+version = 1
+
+[[view]]
+name = "left"
+shader = "../shaders/bars.frag"
+layer = "top"
+anchor = "top-left"
+x = 1
+y = 195
+width = 120
+height = 2110
+attack_ms = 8
+release_ms = 230
+gain_db = -18
+tilt_db = 1.5
+
+[view.params]
+color = "#6380ec"
+thickness = 2
+gap = 2
+right = 0
+reach = 0.84
+low_taper = 0.15
+high_taper = 0.25
+exponent = 2.2
+gradient = 69
+tip = 0.0
+
+[[view]]
+name = "right"
+shader = "../shaders/bars.frag"
+layer = "top"
+anchor = "top-right"
+x = 0
+y = 316
+width = 100
+height = 1924
+attack_ms = 8
+release_ms = 230
+gain_db = -18
+tilt_db = 1.5
+
+[view.params]
+color = "#6380ec"
+thickness = 2
+gap = 2
+right = 1
+reach = 0.56
+low_taper = 0.15
+high_taper = 0.25
+exponent = 2.2
+gradient = 69
+tip = 0.0
+
+[[view]]
+name = "ring"
+shader = "../shaders/ring.frag"
+layer = "top"
+anchor = "top-left"
+x = -200
+y = -200
+width = 400
+height = 400
+attack_ms = 8
+release_ms = 180
+gain_db = -18
+tilt_db = 0
+
+[view.params]
+color = "#6380ec"
+radius = 90
+reach = 0.4
+spokes = 180
+thickness = 3.5
+rotation = 1.795195802
+gradient = 180
+tip = 0.0
