@@ -8,13 +8,15 @@ struct Spring {
 };
 layout(std430) buffer Motion {
     Spring springs[96][2];
-    float spread, drive;
+    float spread, spreadDrive;
 };
-layout(std430) buffer Frame { vec4 frame; float clearance; };
+layout(std430) buffer Hanger { vec4 hanger; float clearance; };
 layout(rgba32f) writeonly uniform image2D notes;
 
-shared vec2 target[96];
-shared vec4 visible[96];
+shared struct Bands {
+    vec2 target[96];
+    vec4 height[96];
+} bands;
 
 struct Response {
     float step, decay;
@@ -48,11 +50,11 @@ void fit() {
     }
     goal = max(goal, 0.0);
     clearance = full.y * goal;
-    if (uTime == 0.0) spread = drive = goal; // uStep stays 0 without a step list
+    if (uTime == 0.0) spread = spreadDrive = goal; // uStep stays 0 without a step list
     // Make way in 160 ms, but come back in a calmer 280.
-    ease(spread, drive, goal, response(goal < spread ? 160.0 : 280.0, 3.89));
-    frame.zw = mix(folded, full, spread);
-    frame.xy = vec2(center - 0.5 * frame.z, top);
+    ease(spread, spreadDrive, goal, response(goal < spread ? 160.0 : 280.0, 3.89));
+    hanger.zw = mix(folded, full, spread);
+    hanger.xy = vec2(center - 0.5 * hanger.z, top);
 }
 
 vec2 advance(inout Spring spring, float goal, Response up, Response down) {
@@ -79,24 +81,24 @@ void main() {
     vec2 db = texelFetch(uDetail, ivec2(i, 0), 0).rg;
     float octave = log2(30.0 / 1000.0) + (float(i) + 0.5) * log2(8000.0 / 30.0) / 96.0;
     vec2 level = clamp((db + gain_db + tilt_db * octave + 60.0) / 46.0, 0.0, 1.0); // -60 to -14 dB
-    target[i] = mix(level, vec2(0.0), lessThanEqual(db, vec2(-120.0)));
+    bands.target[i] = mix(level, vec2(0.0), lessThanEqual(db, vec2(-120.0)));
     barrier();
 
-    vec2 neighbors = target[max(i - 1, 0)] + target[min(i + 1, 95)];
-    vec2 bell =
-        (6.0 * target[i] + 4.0 * neighbors + target[max(i - 2, 0)] + target[min(i + 2, 95)]) / 16.0;
-    vec2 goal = mix(target[i], bell, clamp(smoothing, 0.0, 1.0));
+    vec2 neighbors = bands.target[max(i - 1, 0)] + bands.target[min(i + 1, 95)];
+    vec2 bell = (6.0 * bands.target[i] + 4.0 * neighbors + bands.target[max(i - 2, 0)]
+                 + bands.target[min(i + 2, 95)]) / 16.0;
+    vec2 goal = mix(bands.target[i], bell, clamp(smoothing, 0.0, 1.0));
     Response up = response(attack_ms, 3.89); // 90% of the way after `attack_ms`
     Response down = response(release_ms, 5.0);
     vec2 left = advance(springs[i][0], goal.x, up, down);
     vec2 right = advance(springs[i][1], goal.y, up, down);
-    visible[i] = vec4(left.x, right.x, left.y, right.y);
+    bands.height[i] = vec4(left.x, right.x, left.y, right.y);
     barrier();
 
     if (i >= 12) return;
     if (i == 0) fit();
     vec4 note = vec4(0.0);
     for (int j = 0; j < 8; ++j)
-        note = max(note, visible[8 * i + j]);
+        note = max(note, bands.height[8 * i + j]);
     imageStore(notes, ivec2(i, 0), note);
 }

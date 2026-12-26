@@ -4,18 +4,21 @@ flat out int view;
 flat out vec4 rect;
 flat out vec3 tint;
 flat out float gradient, tip, reach;
+flat out float scale;
 
 void main() {
     view = gl_InstanceID;
+    scale = uSize.y / 2160.0;
     if (view == 0) {
-        rect = vec4(left_inset, left_top, left_width, left_height);
+        rect = vec4(left_inset, left_top, left_width, left_height) * scale;
         tint = left_color;
     } else if (view == 1) {
-        rect = vec4(uSize.x - right_inset - right_width, right_top, right_width, right_height);
+        rect = vec4(right_inset, right_top, right_width, right_height) * scale;
+        rect.x = uSize.x - rect.x - rect.z;
         tint = right_color;
     } else {
         vec2 center = vec2(ring_center_x, ring_center_y);
-        rect = vec4(center - ring_outer_radius, vec2(2.0 * ring_outer_radius));
+        rect = vec4(center - ring_outer_radius, vec2(2.0 * ring_outer_radius)) * scale;
         tint = ring_color;
     }
     gradient = vec3(left_gradient, right_gradient, ring_gradient)[view];

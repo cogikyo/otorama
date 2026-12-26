@@ -1,7 +1,7 @@
 settle_s = 1.7 # outlasts peak_hold_ms + peak_fall_ms
 finish = "srgb" # colors as written, with no glow
 buffers.Motion = "auto"
-buffers.Frame = "auto"
+buffers.Hanger = "auto"
 # 12 chimes of 8 bands each. To change the count, also edit the 12s and 11 in main.frag
 # and the 12 and 8s at the end of motion.comp.
 textures.notes = { size = [12, 1], format = "rgba32f" }

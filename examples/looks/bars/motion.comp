@@ -9,7 +9,7 @@ layout(std430) buffer Motion { Spring springs[3][96][2]; }; // view, band, chann
 layout(rgba32f) writeonly uniform image2D levels;
 
 shared vec2 target[96];
-shared vec2 visible[96];
+shared vec2 height[96];
 
 struct Response {
     float step, decay;
@@ -55,12 +55,12 @@ void main() {
     vec2 goal = mix(target[i], bell, clamp(smoothing, 0.0, 1.0));
     Response up = response(attack, 3.89); // 90% of the way after `attack` ms
     Response down = response(release, 5.0);
-    visible[i].x = advance(springs[view][i][0], goal.x, up, down);
-    visible[i].y = advance(springs[view][i][1], goal.y, up, down);
+    height[i].x = advance(springs[view][i][0], goal.x, up, down);
+    height[i].y = advance(springs[view][i][1], goal.y, up, down);
     barrier();
 
     vec2 sum = vec2(0.0);
     for (int j = -8; j <= 8; ++j)
-        sum += visible[clamp(i + j, 0, 95)];
-    imageStore(levels, ivec2(i, view), vec4(visible[i], sum));
+        sum += height[clamp(i + j, 0, 95)];
+    imageStore(levels, ivec2(i, view), vec4(height[i], sum));
 }

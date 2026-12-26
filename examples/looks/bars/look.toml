@@ -13,8 +13,8 @@ show_left = 1 # 0 hides it
 show_right = 1
 show_ring = 1
 
-# Positions and sizes are pixels from the top left, laid out for a 3840x2160 screen.
-# Both strips run past the bottom on purpose. Halve the pixel values for 1080p.
+# Positions and sizes use pixels at 2160p and scale with screen height.
+# Both strips run past the bottom on purpose.
 left_color = "#6380ec"
 left_gradient = 1.9 # brightens the bar toward its tip; 0 is one flat color
 left_tip = 0 # 0 to 1, flashes the tips white on sudden sounds
@@ -28,7 +28,7 @@ left_gap = 2
 left_contrast = 0.65 # deepens the valleys between nearby notes; 0 is off
 left_low_taper = 0.15 # share of each half that narrows toward the bass, at the ends
 left_high_taper = 0.25 # the same toward the treble, in the middle
-left_exponent = 2.2 # taper curve; 1 is a straight slope, higher pinches harder
+left_taper_curve = 2.2 # 1 is a straight slope, higher pinches harder
 left_gain_db = 0 # raise for taller bars
 left_tilt_db = 1.5 # per octave from 1 kHz; higher lifts treble and lowers bass
 left_smoothing = 0.75 # 0 to 1, blends neighboring bands; lower separates notes
@@ -49,7 +49,7 @@ right_gap = 2
 right_contrast = 0.65
 right_low_taper = 0.15
 right_high_taper = 0.25
-right_exponent = 2.2
+right_taper_curve = 2.2
 right_gain_db = 0
 right_tilt_db = 1.5
 right_smoothing = 0.75
