@@ -203,7 +203,8 @@ pub fn Engine.reset(mut e: Engine) {
     e.clear_input()
 }
 
-priv fn Engine.onset(mut e: Engine) -> f32 {
+priv fn Engine.onset(mut e: Engine, peak_db: f32) -> f32 {
+    let floor = std.f32.max(ONSET_FLOOR, peak_db - 65.0)
     let rise: f32 = 0.0
     let n = e.groups.len()
     for g in 0..n {
@@ -212,13 +213,14 @@ priv fn Engine.onset(mut e: Engine) -> f32 {
         let db: f32 = 0.0
         for i in start..end {
             let peak = std.f32.max(e.fft.levels[2 * i], e.fft.levels[2 * i + 1])
-            db += std.f32.max(ONSET_FLOOR, peak)
+            db += std.f32.max(floor, peak)
         }
+        e.groups[g] = std.f32.max(e.groups[g], floor)
         let delta = db / (end - start).to_f32() - e.groups[g]
         e.groups[g] += delta / 3.0
         rise = std.f32.max(rise, delta)
     }
-    if e.settle == 0 && e.peak > 0.001 && rise > 7.0 { std.f32.min(1.0, rise / 20.0) } else { 0.0 }
+    if e.settle == 0 && e.peak > 0.001 && rise > 7.0 { std.f32.min(1.0, (rise - 7.0) / 13.0) } else { 0.0 }
 }
 
 priv fn Engine.record(mut e: Engine, at: u64, block_ms: f32, impulse: f32, spectrum: bool) {
@@ -232,7 +234,7 @@ priv fn Engine.record(mut e: Engine, at: u64, block_ms: f32, impulse: f32, spect
             x = 20.0 * x.log10()
             peak_db = std.f32.max(peak_db, x)
         }
-        hit = std.f32.max(hit, e.onset())
+        hit = std.f32.max(hit, e.onset(peak_db))
         if peak_db < -120.0 && hit == 0.0 { return }
         if e.peak > 0.0 && peak_db > -60.0 {
             let target = std.f32.min(24.0, -20.0 - peak_db)
