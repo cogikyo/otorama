@@ -148,20 +148,39 @@ priv fn uniform(name: str) -> bool {
     true
 }
 
-priv fn params(src: Source, prefix: str, value: toml.Value) -> Vec<Param> fails { Error } {
+priv fn add_colors(mut colors: Map<str, Value>, src: Source, prefix: str, value: toml.Value) fails { Error } {
+    let .Table { entries } = value else { fail src.error(prefix, "expected a table of colors") }
+    for e in entries {
+        if e.value is .Str { v } && rgb(v) is .Some(color) {
+            colors.insert(e.key.clone(), color)
+        } else {
+            let key = if prefix.is_empty() { e.key.clone() } else { "$prefix.${e.key}" }
+            fail src.error(key, "expected \"#RRGGBB\"")
+        }
+    }
+}
+
+priv fn params(src: Source, prefix: str, value: toml.Value, colors: Map<str, Value>) -> Vec<Param> fails { Error } {
     let .Table { entries } = value else { fail src.error(prefix, "expected a table of shader parameters") }
     let values: Vec<Param> = []
     for e in entries {
         let key = "$prefix.${e.key}"
         if !uniform(e.key) { fail src.error(key, "expected a GLSL uniform name") }
-        let parsed = if e.value is .Str { v } { rgb(v) } else { number(e.value).map { move n => Value.Float(n) } }
+        let parsed: Option<Value> = match e.value {
+            .Str { v } if v.starts_with("#") => rgb(v)
+            .Str { v } => {
+                let .Some(color) = colors.lookup(v) else { fail src.error(key, "unknown color '$v'") }
+                .Some(color)
+            }
+            _ => number(e.value).map { move n => Value.Float(n) }
+        }
         let .Some(p) = parsed else { fail src.error(key, "expected a finite number or \"#RRGGBB\"") }
         values.push(Param { name: e.key.clone(), value: p, line: src.at(key) })
     }
     values
 }
 
-priv fn parse_view(src: Source, index: u64, value: toml.Value) -> View fails { Error } {
+priv fn parse_view(src: Source, index: u64, value: toml.Value, colors: Map<str, Value>) -> View fails { Error } {
     let prefix = "view[$index]"
     let .Table { entries } = value else { fail src.error(prefix, "expected a [[view]] table") }
     let v = View {
@@ -224,7 +243,7 @@ priv fn parse_view(src: Source, index: u64, value: toml.Value) -> View fails { E
                 let .Bool { v: enabled } = e.value else { fail src.error(key, "expected true or false") }
                 v.settings.auto_gain = enabled
             }
-            "params" => v.params = params(src, key, e.value)?
+            "params" => v.params = params(src, key, e.value, colors)?
             _ => fail src.error(key, "unknown view setting; put shader inputs under [view.params]")
         }
     }
@@ -240,18 +259,31 @@ priv fn parse_view(src: Source, index: u64, value: toml.Value) -> View fails { E
     v
 }
 
-priv fn parse(path: str, bytes: [u8]) -> Scene fails { Error } {
-    let (doc, src) = try {
+priv fn document(path: str, bytes: [u8]) -> (toml.Value, Source) fails { Error } {
+    try {
         (toml.parse_bytes(bytes)?, locations(path, bytes)?)
     } catch {
         toml.Error { line, col, msg, .. } => fail Error { message: "$path:$line:$col: $msg" }
     }
+}
+
+priv fn load_scene(mut w: Watch, path: str) -> Scene needs { std.sys.Fs } fails { Error } {
+    let (doc, src) = document(path, read_file(mut w, path)?)?
     if doc.get_int("version") != .Some(1) { fail src.error("version", "expected version = 1") }
+    let colors: Map<str, Value> = Map.new()
+    if doc.get("colors") is .Some(table) { add_colors(mut colors, src, "colors", table)? }
+    if doc.get("palette") is .Some(value) {
+        let .Some(name) = text(value) else { fail src.error("palette", "expected a nonempty path without NUL") }
+        let file = std.path.join(std.path.parent(path) ?? "", name)
+        let bytes = read_file(mut w, file) catch { Error { message } => fail src.error("palette", message) }
+        let (palette, origin) = document(file, bytes)?
+        add_colors(mut colors, origin, "", palette)?
+    }
     let scene = Scene { delays: Map.new(), views: [] }
     if doc is .Table { entries } {
         for e in entries {
             match e.key {
-                "version" => continue
+                "version" | "colors" | "palette" => continue
                 "target" => {
                     let .Str { v } = e.value else { fail src.error("target", "expected a sink name or \"\"") }
                     if v.contains("\0") { fail src.error("target", "expected a sink name without NUL") }
@@ -272,12 +304,12 @@ priv fn parse(path: str, bytes: [u8]) -> Scene fails { Error } {
                     if items.len() > 128 { fail src.error("view", "expected at most 128 views") }
                     let names: Set<str> = Set.new()
                     for i in 0..items.len() {
-                        let v = parse_view(src, i, items[i])?
+                        let v = parse_view(src, i, items[i], colors)?
                         if !names.insert(v.name.clone()) { fail src.error("view[$i].name", "expected a unique name; '${v.name}' already exists") }
                         scene.views.push(move v)
                     }
                 }
-                _ => fail src.error(e.key, "expected version, target, [delay_ms] or [[view]]")
+                _ => fail src.error(e.key, "expected version, target, palette, [colors], [delay_ms] or [[view]]")
             }
         }
     }

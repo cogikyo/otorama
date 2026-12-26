@@ -110,7 +110,7 @@ priv fn Watch.track(mut w: Watch, path: str) needs { std.sys.Fs } fails { Error,
     }
 }
 
-priv fn Watch.read(mut w: Watch, path: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { Error } {
+priv fn read_file(mut w: Watch, path: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { Error } {
     try {
         w.track(path)?
         std.sys.Fs.read_regular_bounded(path, MAX_FILE)?
@@ -137,15 +137,14 @@ pub fn Watch.load(mut w: Watch, path: str) -> Scene needs { std.sys.Fs } fails {
         while std.sys.pal_watch_linux_read(w.fd(), mut buf) > 0 {}
     }
     w.due = .None
-    let bytes = w.read(path)?
-    let scene = parse(path, bytes)?
+    let scene = load_scene(mut w, path)?
     let shaders: Map<str, str> = Map.new()
     let total: u64 = 0
     for v in mut scene.views {
         if shaders.lookup(v.shader) is .Some(source) {
             v.source = source
         } else {
-            let data = w.read(v.shader)?
+            let data = read_file(mut w, v.shader)?
             v.source = data.to_str() catch { std.Malformed { at } => fail shader_error(v.shader, data, at) }
             if v.source.contains("\0") { fail shader_error(v.shader, data, v.source.find("\0") ?? 0) }
             shaders.insert(v.shader.clone(), v.source.clone())

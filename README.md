@@ -101,8 +101,29 @@ Return straight RGBA in 0–1 from `paint`. The host multiplies RGB by alpha.
 
 The host reserves the input names above plus `scale`, `clip_offset` and `buffer_height`; don’t redeclare them or put them in `[view.params]`.
 Match `[view.params]` exactly to the shader’s active custom uniforms.
-Use a finite number for `float` and `"#RRGGBB"` for `vec3`.
+Use a finite number for `float` and `"#RRGGBB"` or a color name for `vec3`.
 Remove the parameter if the compiler drops an unused uniform.
+
+## Share colors across views
+
+In [Costello](examples/costello.toml), replace each `color = "#6380ec"` with `color = "accent"` and add this table once:
+
+```toml
+[colors]
+accent = "#6380ec"
+```
+
+To follow your wallpaper, have [matugen](https://iniox.github.io/docs/matugen/templates/) write `palette.toml` beside the scene from this template:
+
+```toml
+accent = "{{ colors.primary.default.hex }}"
+```
+
+Once the file exists, put `palette = "palette.toml"` just after `version = 1`.
+Use a path relative to the scene or an absolute path.
+The file accepts only `name = "#RRGGBB"` pairs and overrides matching names in `[colors]`.
+Saving or replacing it recolors the views without recompiling shaders.
+For `ctl set`, keep using `#RRGGBB`.
 
 ## Place and tune a view
 
