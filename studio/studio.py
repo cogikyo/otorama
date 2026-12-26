@@ -17,21 +17,19 @@ from PIL import Image, PngImagePlugin
 
 from audio import RATE, decode
 from desktop import Desktop
-from manifest import ROOT, Manifest
+from manifest import EXAMPLES, LIGHT, ROOT, Manifest
 from signals import clean
 from watch import watch
 
 
-LOOKS = ROOT.parent / "examples/looks"
+LOOKS = EXAMPLES / "looks"
 
 
 class Quad:
     def __init__(self, ctx, name):
         source = (ROOT / "finish" / name).read_text()
         if name == "grade.frag":
-            source = source.replace(
-                '#include "light.glsl"', (ROOT / "light.glsl").read_text()
-            )
+            source = source.replace('#include "light.glsl"', LIGHT)
         self.program = ctx.program(
             vertex_shader=(ROOT / "quad.vert").read_text(), fragment_shader=source
         )

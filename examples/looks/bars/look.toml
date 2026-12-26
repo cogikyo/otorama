@@ -1,6 +1,6 @@
 settle_s = 1
 finish = "srgb"
-buffers.Motion = 6912
+buffers.Motion = "auto"
 textures.levels = { size = [96, 3], format = "rgba32f" }
 draw = [
   { comp = "motion.comp", groups = 3 },

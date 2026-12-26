@@ -3,7 +3,7 @@ import re
 import subprocess
 
 from device import api
-from manifest import BUILTINS, fail
+from manifest import BUILTINS, MIB, fail
 
 
 DIRECTIVE = re.compile(r"^#line\s+(\d+)(?:\s+(\d+))?")
@@ -120,9 +120,7 @@ def properties(program, interface, index, props):
 
 
 def field_end(info):
-    typ, num, offset, _, stride, matrix, row_major, outer, outer_stride = info
-    if not num or not outer:
-        return offset
+    typ, num, offset, stride, matrix, row_major, outer, outer_stride = info
     extra = (num - 1) * stride + (outer - 1) * outer_stride
     width = (
         8 if typ == 0x140A or 0x8FFC <= typ <= 0x8FFE or 0x8F46 <= typ <= 0x8F4E else 4
@@ -157,17 +155,41 @@ def reflect(p, m, loc, layouts):
             (0x92FA, 0x92FB, 0x92FC, 0x92FD, 0x92FE, 0x92FF, 0x9300, 0x930C, 0x930D),
         )
         members.setdefault(field[3], []).append(field)
-    for name, x in m.buffers.items():
+    for name in m.buffers:
         if name not in p:
             continue
         fields = members.get(p[name].index, [])
         layout = sorted(f[:3] + f[4:] for f in fields)
         if layouts.setdefault(name, layout) != layout:
             fail(loc, f"storage layout of {name} differs between passes")
+
+
+def storage(m, layouts, limit):
+    buffers = m.buffers.copy()
+    memory = m.memory
+    for name, data in buffers.items():
+        loc = m.loc("buffers", name)
+        fields = layouts.get(name, [])
+        tail = min((f[2] for f in fields if not f[1] or not f[-2]), default=None)
         needed = max((field_end(f) for f in fields if f[1] and f[-2]), default=0)
-        available = x if type(x) is int else len(x)
-        if available < needed:
-            fail(loc, f"{name} needs {needed} bytes, declared {available}")
+        if data is None:
+            if tail is not None:
+                fail(loc, f"{name} has an unsized array; specify bytes")
+            if not needed:
+                fail(loc, f"{name} has no active fixed fields")
+            buffers[name] = size = needed
+            memory += size
+        else:
+            size = data if type(data) is int else len(data)
+            if size < needed:
+                fail(loc, f"{name} needs {needed} bytes, declared {size}")
+            if tail is not None and size < tail:
+                fail(loc, f"{name} tail starts beyond declared storage")
+        if size > min(limit, 32 * MIB):
+            fail(loc, f"{name} exceeds storage block limit")
+        if memory > 512 * MIB:
+            fail(loc, "output exceeds 512 MiB")
+    return buffers
 
 
 def outputs(p, colors, loc):

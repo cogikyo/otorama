@@ -4,7 +4,7 @@ import moderngl as gl
 from PIL import Image
 
 from device import api, check_context
-from glsl import diagnostic, preprocess, reflect, outputs
+from glsl import diagnostic, outputs, preprocess, reflect, storage
 from manifest import INPUTS, ROOT, fail
 
 
@@ -20,7 +20,6 @@ class Passes:
             "uWindowInfo": desktop.info,
             "uAlbum": desktop.album,
         }
-        self.buffers = {"DrawCounts": ctx.buffer(bytes(128))}
         self.textures = {"stage": target.color_attachments[0]}
         self.targets = {}
         self.commands = None
@@ -36,7 +35,9 @@ class Passes:
                 if cost > 8388608:
                     fail(loc, "frame invocation budget exceeded")
                 self.lists[phase].append((spec, program, loc))
-        for name, x in m.buffers.items():
+        buffers = storage(m, self.layouts, ctx.info["GL_MAX_SHADER_STORAGE_BLOCK_SIZE"])
+        self.buffers = {"DrawCounts": ctx.buffer(bytes(128))}
+        for name, x in buffers.items():
             self.buffers[name] = ctx.buffer(bytes(x) if type(x) is int else x)
         for name, im in m.images.items():
             try:

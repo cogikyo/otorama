@@ -11,6 +11,7 @@ from PIL import Image
 
 
 ROOT = Path(__file__).parent
+EXAMPLES = ROOT.parent / "examples"
 MIB = 1 << 20
 BUILTINS = {"lab.glsl", "light.glsl"}
 FORMATS = {"rgba8": 4, "rgba16f": 8, "rgba32f": 16, "rg32f": 8, "depth": 4}
@@ -27,21 +28,25 @@ FIELDS = {
     "buffers",
     *PHASES,
 }
-HEADER = (ROOT / "lab.glsl").read_text()
-INPUTS = set(re.findall(r"\bu[A-Z]\w*", HEADER))
-DRAW = "uniform sampler2D uDetail;\nuniform float uHit;\n"
-COUNTS = "layout(std430) buffer DrawCounts { uint uInstances[32]; };\n"
+HEADER = (EXAMPLES / "lab.glsl").read_text()
+LIGHT = (EXAMPLES / "light.glsl").read_text()
+CONDITIONAL = {"uHit", "uDetail", "uInstances"}
+INPUTS = set(re.findall(r"\bu[A-Z]\w*", HEADER)) - CONDITIONAL
 RESERVED = {
     "stage",
     "DrawCounts",
-    "uInstances",
+    "OTORAMA_DRAW",
+    "OTORAMA_COMPUTE",
+    "heard",
     "lin",
     "enc",
     "oklab",
     "unlab",
     "blend",
+    "gradient",
+    "curve",
     *INPUTS,
-    *re.findall(r"\bu[A-Z]\w*", DRAW),
+    *CONDITIONAL,
 }
 
 
@@ -131,6 +136,37 @@ def dims(x, loc):
     return tuple(integer(n, loc, 1, 8192) for n in x)
 
 
+def uncomment(text, path):
+    lines = text.splitlines()
+    i = 0
+    while i < len(lines):
+        start = i
+        while i + 1 < len(lines) and lines[i].endswith("\\"):
+            i += 1
+        if i != start:
+            lines[start] = "".join(s[:-1] for s in lines[start:i]) + lines[i]
+            lines[start + 1 : i + 1] = [""] * (i - start)
+        i += 1
+    text = "".join(s + "\n" for s in lines)
+    clean = [""] * len(lines)
+    parts = []
+    start = pos = skipped = 0
+    for token in re.finditer(r"//[^\n]*|/\*.*?\*/|/\*|\n", text, re.DOTALL):
+        parts.append(text[pos : token.start()])
+        if token[0] == "/*":
+            fail(f"{path}:{start + 1}", "unterminated comment")
+        if token[0] == "\n":
+            clean[start] = "".join(parts)
+            parts.clear()
+            start += skipped + 1
+            skipped = 0
+        else:
+            parts.append(" ")
+            skipped += token[0].count("\n")
+        pos = token.end()
+    return clean
+
+
 class Manifest:
     def __init__(self, folder, output, glow=None):
         self.folder = folder
@@ -208,9 +244,12 @@ class Manifest:
                     else:
                         self.params[name] = number(x, loc)
                 elif field == "buffers":
+                    if x == "auto":
+                        self.buffers[name] = None
+                        continue
                     if isinstance(x, str):
                         if not x.endswith(".bin"):
-                            fail(loc, "expected .bin")
+                            fail(loc, 'expected "auto" or a .bin path')
                         x = self.read(x, loc, 32 * MIB)
                         size = len(x)
                     else:
@@ -268,8 +307,7 @@ class Manifest:
             not isinstance(name, str)
             or not name
             or "\0" in name
-            or Path(name).is_absolute()
-            or ".." in Path(name).parts
+            or any(part in ("", ".", "..") for part in name.split("/"))
         ):
             fail(loc, f"expected a relative file path: {name!r}")
         if name in self.files:
@@ -421,11 +459,12 @@ class Manifest:
             seen.update(pair)
 
     def source(self, name, stage, phase, loc):
-        header = HEADER
-        if phase == "draw":
-            header += DRAW
+        header = ""
         if stage == "comp":
-            header += COUNTS
+            header += "#define OTORAMA_COMPUTE\n"
+        if phase == "draw":
+            header += "#define OTORAMA_DRAW\n"
+        header += HEADER
         for k, v in self.params.items():
             header += f"uniform {'vec3' if isinstance(v, tuple) else 'float'} {k};\n"
         count = 0
@@ -450,18 +489,18 @@ class Manifest:
                 count += 1
                 emit(f"#line 1 {source_id}\n" + header)
                 if path == "light.glsl":
-                    emit((ROOT / path).read_text())
+                    emit(LIGHT)
                 return
             try:
                 text = self.read(path, f"{via} ({loc} {stage})", MIB).decode("utf8")
                 if "\0" in text:
                     fail(via, f"{loc} {stage}: NUL byte in {path}")
-                lines = text.splitlines()
+                lines = uncomment(text, path)
             except UnicodeError as e:
                 fail(via, str(e))
             if not stack:
                 if not lines or not re.fullmatch(
-                    r"#version\s+430(?:\s+core)?\s*", lines[0]
+                    r"\s*#version\s+430(?:\s+core)?\s*", lines[0]
                 ):
                     fail(f"{path}:1", f"{loc} {stage}: expected #version 430")
                 emit(lines[0] + "\n")

@@ -24,10 +24,9 @@ Replace `song.flac` with any song FFmpeg can read, and pick a `--start` second w
 When it prints `Preview:`, open `out/my-look.mp4`.
 Leave the command running. It renders three new seconds each time you save, so reopen the video to see the change.
 Without the studio, copy `examples/looks/line` to `examples/looks/my-look` and [put it on your desktop](#put-it-on-your-desktop) now.
-Leave out `[stage.params]` until step 3 adds `reach`.
+Leave out the `params` line until step 3 adds `reach`.
 
-A mistake can't break anything.
-The old preview stays, and the terminal names the file and line, such as `main.frag:11(16): error: no function with name 'exxp'`.
+If a shader won't compile, the old preview stays and the terminal points to the mistake, for example `main.frag:11(16): error: no function with name 'exxp'`.
 
 If you know Shadertoy, these are the differences:
 
@@ -92,6 +91,8 @@ void main() {
 **You'll see** two lines facing each other. They differ wherever the song puts an instrument to one side.
 
 `edge` is the distance to the nearest side of the screen, so one formula draws both lines.
+Try `heard(uv.y, .25).ba[side]` in place of `texture(uGlide, vec2(uv.y, .5))[side]`.
+You get 192 bands instead of 48, as they sounded a quarter second ago.
 
 ## 3. Add your own settings
 
@@ -123,16 +124,16 @@ void main() {
 
     float level = texture(uGlide, vec2(uv.y, .5))[side];
     float light = exp(-180. * abs(edge - reach * level));
-    vec3 tint = blend(lin(low), lin(high), uv.y);
+    vec3 tint = gradient(low, high, uv.y);
     color = vec4(2. * tint * light, 0.);
 }
 ```
 
 **You'll see** orange bass fading through a pale middle into blue treble. Change a color in `look.toml` and save to try another pair.
 
-The first include is now `light.glsl`, which adds color helpers to everything in `lab.glsl`.
-Use `lin` on every color setting, because you write light and hex codes aren't light.
-`blend` mixes two colors in OKLab, which keeps the steps between them even to the eye.
+`light.glsl` adds a few helpers to `lab.glsl`.
+`gradient` mixes two hex colors in OKLab so the steps look even, then gives you linear light.
+For a single color, use `lin(low)`.
 
 ## 4. Make room for windows
 
@@ -167,7 +168,7 @@ void main() {
 
     float level = texture(uGlide, vec2(uv.y, .5))[side];
     float light = exp(-uSize.x / 6. * abs(edge - room * level));
-    vec3 tint = blend(lin(low), lin(high), uv.y);
+    vec3 tint = gradient(low, high, uv.y);
     color = vec4(2. * tint * light, 0.);
 }
 ```
@@ -186,13 +187,14 @@ To move gradually, the look has to remember where it was.
 A fragment shader forgets everything after each frame.
 A **buffer** keeps numbers, and a **compute step** updates them at a steady 60 times a second.
 
-Use them to ease the lines into new space, and to leave a trail that falls slowly after each note.
+Let's ease the lines into new space and leave a trail after each note.
+Save all four files below, even if the preview complains along the way.
 
 **`look.toml`**
 
 ```toml
 settle_s = 3
-buffers.State = 776
+buffers.State = "auto"
 step = [{ comp = "step.comp" }]
 
 [params]
@@ -201,9 +203,7 @@ high = "#4db8ff"
 reach = 0.3
 ```
 
-This step touches four files. The preview reports errors until all of them are saved, then carries on.
-
-**`state.glsl`** (new) names the numbers to keep. Both shaders include it.
+**`state.glsl`** (new) lists what to keep. With `"auto"`, Otorama works out how many bytes you need.
 
 ```glsl
 layout(std430) buffer State {
@@ -249,46 +249,28 @@ void main() {
     int side = uv.x < .5 ? 0 : 1;
     float edge = min(uv.x, 1. - uv.x);
 
-    float band = clamp(uv.y * 48. - .5, 0., 47.);
-    int i = min(int(band), 46);
-    float level = mix(line[i], line[i + 1], band - float(i))[side];
-    float trail = mix(wake[i], wake[i + 1], band - float(i))[side];
-
-    float light = exp(-uSize.x / 6. * abs(edge - room[side] * level));
-    light += .15 * exp(-uSize.x / 6. * abs(edge - room[side] * trail));
-    vec3 tint = blend(lin(low), lin(high), uv.y);
-    color = vec4(2. * tint * light, 0.);
+    vec2 at = vec2(curve(line, uv.y)[side], curve(wake, uv.y)[side]) * room[side];
+    vec2 light = exp(-uSize.x / 6. * abs(edge - at));
+    vec3 tint = gradient(low, high, uv.y);
+    color = vec4(2. * tint * (light.x + .15 * light.y), 0.);
 }
 ```
 
 **You'll see** the lines glide outward as windows leave. A faint second line hangs back after each loud note.
 
-- **`776`** is the buffer size in bytes. A `vec2` is 8 bytes, and there are 97 of them here.
-  - Too small a number gives an error that states the size you need.
-  - Other types leave gaps, so stick to `float` and `vec2` until you've read about `std430`.
-- **`exp(-2. * uDt)`** shrinks a value at the same speed whatever the step rate.
-  - Use a bigger number for a faster fall.
-- **`if (i > 0) return;`** leaves the one shared job, the window margins, to the first band.
-- **`uStep == 0`** starts the lines in the right place instead of sliding in from zero.
+Each band lifts its trail to meet the line, then lets it fall.
+Change `-2.` to `-4.` to make it fall twice as fast.
+`curve` rounds off the corners between bands, once for the line (`at.x`) and once for the trail (`at.y`).
+
+`if (i > 0) return;` leaves the margins to band zero.
+`uStep == 0` starts the lines in the right place.
 
 ## 6. Shape the light
 
 So far there's one thin line and a lot of haze.
 Give it a hot core, a dim body and some shade behind it, then turn the glow down.
 
-**`look.toml`**
-
-```toml
-settle_s = 3
-glow = 0.12
-buffers.State = 776
-step = [{ comp = "step.comp" }]
-
-[params]
-low = "#ff9a4d"
-high = "#4db8ff"
-reach = 0.3
-```
+Add `glow = 0.12` just below `settle_s` in **`look.toml`**.
 
 **`main.frag`**
 
@@ -299,36 +281,20 @@ reach = 0.3
 in vec2 uv;
 out vec4 color;
 
-// A cubic B-spline through the bands. Returns the line in x and its trail in y.
-vec2 curve(float y, int side) {
-    float band = y * 48. - .5;
-    int i = int(floor(band));
-    float t = band - float(i);
-    vec4 weight = vec4(pow(1. - t, 3.), 4. - 6. * t * t + 3. * t * t * t,
-                       1. + 3. * t + 3. * t * t - 3. * t * t * t, t * t * t) / 6.;
-    vec2 sum = vec2(0.);
-    for (int k = 0; k < 4; k++) {
-        int n = clamp(i + k - 1, 0, 47);
-        sum += weight[k] * vec2(line[n][side], wake[n][side]);
-    }
-    return sum;
-}
-
 void main() {
     int side = uv.x < .5 ? 0 : 1;
     float edge = min(uv.x, 1. - uv.x) * uSize.x;
     float unit = uSize.y / 1080.;
 
-    vec2 at = curve(uv.y, side) * room[side] * uSize.x + 4. * unit;
-    vec2 gap = edge - at;
-    vec2 slope = vec2(dFdy(at.x), dFdy(at.y));
-    vec2 away = abs(gap) / sqrt(1. + slope * slope) / unit;
+    vec2 at = vec2(curve(line, uv.y)[side], curve(wake, uv.y)[side]) * room[side] * uSize.x + 4. * unit;
+    vec2 slope = dFdy(at);
+    vec2 away = abs(edge - at) / sqrt(1. + slope * slope) / unit;
 
     float core = exp(-away.x * away.x);
     float trail = .4 * exp(-away.y * away.y);
     float body = edge < at.y ? .04 * edge / at.y : 0.;
 
-    vec3 tint = blend(lin(low), lin(high), uv.y);
+    vec3 tint = gradient(low, high, uv.y);
     vec3 light = tint * (5. * core + trail + body);
     float shade = edge < at.y ? .6 : .6 * exp(-away.y / 12.);
     color = vec4(light, shade);
@@ -343,7 +309,6 @@ void main() {
 - **Alpha is shade.** 0 leaves the wallpaper alone and 1 hides it.
   - Light can't show up on a white wallpaper, so a little shade keeps the look visible there.
   - The preview's wallpaper is dark, so check with `--wallpaper light` too.
-- **`curve`** rounds off the corners between bands.
 - **`slope`** keeps the line equally thick where it runs sideways.
 
 Lines this thin need more pixels to judge, so add `--size 1920x1080` to the preview.
@@ -359,7 +324,7 @@ A resting look uses no GPU time, so you choose what stays on screen.
 settle_s = 4
 still = "keep"
 glow = 0.12
-buffers.State = 776
+buffers.State = "auto"
 step = [{ comp = "step.comp" }]
 
 [params]
@@ -379,27 +344,24 @@ A kept frame doesn't follow windows until the music starts again.
 
 ## Put it on your desktop
 
-Otorama looks for a `looks` folder beside its scene file.
-Your look is already in `examples/looks/`, so save this as `examples/my-scene.toml`:
+Your look is already in `examples/looks/`.
+If you're [running Otorama from this checkout](../README.md#run-an-example), try it on all selected screens with `./otorama ctl look my-look`.
+`./otorama ctl reload` brings back your saved scene.
+
+To keep it, save this as `examples/my-scene.toml`:
 
 ```toml
-version = 2
-
-[[stage]]
-name = "desk"
 look = "my-look"
-
-[stage.params]
-reach = 0.2
+params.my-look.reach = 0.2
 ```
 
-From an [Otorama checkout you've built](../README.md#run-an-example), run `./otorama --config examples/my-scene.toml`.
-To keep your scene somewhere else, move the look with it, into a `looks` folder beside the scene file.
+Stop Otorama if it's running, then start it with `./otorama --config examples/my-scene.toml`.
+For one screen, replace the first line with `outputs.DP-1 = "my-look"`, using your screen's name.
+The second line changes `reach` everywhere this look plays, without touching the look itself.
 
-Looks need OpenGL 4.3, and window positions come from Hyprland.
-Saving a file in the look updates the desktop, and a bad edit leaves the last good version running.
-`[stage.params]` changes a setting for this screen without touching the look.
-Add `output = "DP-1"` to the stage to choose one screen.
+Otorama checks `looks/` beside your [scene file](../README.md#save-a-scene) before the bundled looks.
+Save a change and the desktop updates. A bad edit leaves the last good version running.
+Window positions come from Hyprland.
 
 If the picture runs early on your speakers, [set a delay](../README.md#match-the-picture-to-playback).
 A delay also lets Otorama hear ahead: from about 160 ms, `uGlide` becomes smoother and follows the sound without lag.
@@ -446,5 +408,6 @@ To see what your look costs at 4K, run:
 ./studio/render my-look song.flac --length 4 --windows empty --paced
 ```
 
-The one you just built takes about 1 ms per frame on a Radeon 8060S integrated GPU, out of the 16.7 ms available at 60 Hz.
-If yours is too slow, `scale = 0.5` in `look.toml` draws a quarter of the pixels and enlarges the result.
+At 60 Hz the whole desktop has 16.7 ms per frame.
+If your look takes too much of that, try `scale = 0.5` just below `settle_s` in `look.toml`.
+That draws a quarter of the pixels and enlarges the result.

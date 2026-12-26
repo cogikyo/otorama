@@ -3,8 +3,9 @@
 This page lists every setting, shader input, rule and limit for a look.
 If you haven't made one yet, start with [Make your own look](looks.md).
 
-A look is the folder `looks/<id>/` beside the scene file.
-It holds `look.toml`, GLSL 4.30 core source and optional data files.
+A look is a folder with `look.toml`, GLSL 4.30 core source and optional data files.
+Otorama looks for `looks/NAME/` beside the [scene file](../README.md#save-a-scene) first, then in the bundled [looks](../examples/looks/).
+`./otorama ctl looks` lists the names. `./otorama ctl look NAME` switches all selected screens without saving the change.
 
 - [Settings](#settings-in-looktoml), [textures](#textures), [buffers](#buffers) and [passes](#passes)
 - [Shader inputs](#shader-inputs): time, sound, windows and colors
@@ -56,7 +57,8 @@ Only `settle_s` is required.
 - **Numbers** may be integers or floats, and must be finite as f32.
   - Byte counts, dimensions, `groups`, `vertices` and `instances` must be positive integers.
 - **Names** in `params`, `buffers` and `textures` share one namespace.
-  - Each must be a GLSL identifier that isn't an engine name or `stage`.
+  - Use GLSL identifiers without a `gl_` prefix or a double underscore.
+  - `stage`, `DrawCounts`, the [shader inputs and helpers](#shader-inputs) and both `OTORAMA_` defines are reserved.
 - **`scale`** multiplies the output's pixel dimensions.
 - **`finish = "srgb"`** bypasses grading and bloom. Leave out `glow` with it.
 - **`draw`** must contain at least one pass that paints `stage`.
@@ -70,7 +72,10 @@ Each entry in `params` declares a uniform and its default.
 | number      | `float`   | The number        |
 | `"#RRGGBB"` | `vec3`    | sRGB, each 0 to 1 |
 
-The scene can override a value, and a live change overrides the scene. Both must match the original type.
+In the scene, `params.bars.left_color = "#ff7f50"` changes the color on every screen that uses Bars.
+You can also give a color name from the scene's `colors` table or palette file.
+`./otorama ctl set bars left_color '#ff7f50'` overrides that setting until the next successful reload or switch.
+Scene and live values must match the original type. The studio uses the look's defaults.
 
 ### Textures
 
@@ -99,15 +104,30 @@ Use `sampler2DShadow` for depth, which compares with LEQUAL.
 
 ### Buffers
 
-A whole number is a size in bytes, filled with zeros at first.
-A string is the path to a `.bin` file that supplies the initial bytes.
-Both must be whole 4-byte words, little-endian.
+For a fixed layout, let Otorama count the bytes:
 
-Declare a buffer as `layout(std430) buffer Block { ... };`, using its name from `look.toml`.
-Storage persists separately for each output.
+```toml
+buffers.State = "auto"
+```
 
-The fixed fields must fit in the declared size, counted through their last byte without the driver's tail padding.
-An array of unspecified length may come last and may be empty. The look must keep its own indexes in bounds.
+Use the same block name and `std430` layout in every shader that uses it:
+
+```glsl
+layout(std430) buffer State { vec2 room; vec2 line[48]; };
+```
+
+`"auto"` counts through the last byte of the active fields across passes, without the driver's tail padding.
+Here that's 392 bytes.
+An unsized array or a block with no active fields is an error with `"auto"`.
+
+You can also give a **byte count** or the path to a **`.bin` file**.
+The size must be a positive multiple of four bytes.
+Storage starts at zero unless a file supplies the initial bytes in little-endian order.
+It persists separately for each output.
+
+With either explicit size, an unsized array may come last.
+The fixed fields and the padding up to the start of the array must fit, but the array itself can be empty.
+Keep indexes within its length.
 
 ## Passes
 
@@ -197,13 +217,19 @@ The pass draws `min(uInstances[i], instances)` instances, so `instances` is the 
 
 Start each shader with `#version 430` or `#version 430 core`, then include one built-in header:
 
-- **`lab.glsl`** declares the inputs below and your params.
-- **`light.glsl`** adds color functions.
+- **[`lab.glsl`](../examples/lab.glsl)** declares the inputs below, your params and `heard(pitch, age)`.
+- **[`light.glsl`](../examples/light.glsl)** includes everything in `lab.glsl` and adds these functions:
   - `lin` and `enc` convert sRGB to linear light and back.
   - `oklab` and `unlab` convert linear light to OKLab and back.
   - `blend(a, b, t)` mixes two linear colors in OKLab.
+  - `gradient(a, b, t)` takes two sRGB colors and returns `blend(lin(a), lin(b), t)` in linear light.
+  - `curve(bands, pitch)` smooths a `vec2 bands[48]` array with a cubic B-spline.
+    It returns both channels and clamps pitch to 0–1, repeating the end bands.
 
 Neither header chooses a finish. Set that in `look.toml`.
+
+In shared code after the include, use `#ifdef OTORAMA_DRAW` for passes in the `draw` list and `#ifdef OTORAMA_COMPUTE` for compute shaders in any list.
+A compute pass in `draw` gets both defines, so it can read `uDetail` and `uHit` and write `uInstances`.
 
 ### Time and size
 
@@ -219,7 +245,7 @@ Neither header chooses a finish. Set that in `look.toml`.
 
 - In `draw`, `uStep` is the number of the latest step. It's zero in `init` and in looks without a `step` list.
 - `uDt` in `draw` is one screen refresh at start and after waking from rest. It's zero in `init`.
-- All passes in one run of a list see the same inputs.
+- All passes in one run of a list share a snapshot of time, sound and windows.
 
 ### Sound
 
@@ -237,13 +263,16 @@ Red is left and green is right. Low frequencies are at the left of the texture.
 | `float uBuild`  |              | −1 to 1    | Above 0 as the music swells, below as it falls   |
 | `float uNowRow` |              | 0 to 255   | The `uHistory` row playing on the speakers now   |
 
-**Read history at speaker time** at Y = `(uNowRow + .5) / 256.`:
+**`heard(float pitch, float age)`** returns a `vec4` from `uHistory`.
+Pitch runs from 0 (bass) to 1 (treble). Age is seconds before speaker time:
 
 ```glsl
-vec4 now = texture(uHistory, vec2(pitch, (uNowRow + .5) / 256.));
+vec2 now = heard(uv.y, 0.).ba;
+vec2 echo = heard(uv.y, .25).ba;
 ```
 
-Each row is 20 ms, and higher rows are older. Row zero is the newest.
+Row zero is the newest. Each row after it is 20 ms older.
+`heard` samples at Y = `(uNowRow + 50. * age + .5) / 256.` with linear filtering and edge clamping.
 Red and green are raw amplitude from 0 to 32.
 Blue and alpha are smoothed left and right, with −72 to 0 dB mapped to 0–1.
 
@@ -256,30 +285,38 @@ If your look needs to know which, test `uLead` and never `uAhead`.
 
 ### Windows
 
-| Input                  | Value                                              |
-| ---------------------- | -------------------------------------------------- |
-| `int uCount`           | Number of windows, 0 to 16                         |
-| `vec4 uWindows[16]`    | Left, bottom, width and height, each 0 to 1        |
-| `vec3 uWindowInfo[16]` | ID (1–16777215), opacity (0–1), and focus (0 or 1) |
+| Input                  | Value                                           |
+| ---------------------- | ----------------------------------------------- |
+| `int uCount`           | Number of windows, 0 to 16                      |
+| `vec4 uWindows[16]`    | Left, bottom, width and height, each 0 to 1     |
+| `vec3 uWindowInfo[16]` | ID (1–16777215), coverage (0–1), focus (0 or 1) |
 
-- The list covers active regular and special workspaces plus pinned windows, clipped to this output.
-  - Windows with no area or full transparency are left out.
+- The list covers visible windows on active regular and special workspaces, plus pinned windows.
+  - Otorama clips them to this output and skips hidden, unmapped and zero-area windows.
 - If there are more than 16, the focused window stays, then the largest. Ties go by ID.
 - Entries are sorted by an ID that stays with its window. Unused entries are zero.
-- Positions and opacity are estimates, so never use them as an exact mask.
-  - Unknown opacity counts as 1.
 - If window data is missing, malformed or over 250 ms old, `uCount` is zero.
+
+**`uWindowInfo[i].y` estimates how much of the rectangle you can treat as covered.**
+Hyprland reports where a window is going, so the rectangle can get there before the window.
+New, moved, resized and newly visible windows start at 0.05.
+After 300 ms the estimate rises to 1 by 380 ms.
+Floating windows can move without warning, so their estimate stops at 0.4.
+
+Use this value to soften an effect near windows. It isn't compositor alpha or an exact mask.
+The studio knows the animation in advance and reports the scripted opacity instead, skipping fully transparent windows.
 
 ### Album colors
 
-`vec3 uAlbum[5]` holds five sRGB colors from 0 to 1, taken from `album0` to `album4` in the scene's palette.
+`vec3 uAlbum[5]` holds five sRGB colors from 0 to 1, taken from `album0` to `album4` in the scene's colors or palette file.
 If any is missing, all five fall back to `#11152d`, `#455ab6`, `#9a8bee`, `#f29372` and `#ffe0bb`.
 
 ## Output and finish
 
 `stage` is RGBA16F and is cleared once before each `draw` list.
 
-- **RGB** is light to add, in linear units and already multiplied by coverage.
+- **RGB** is light to add, already multiplied by coverage.
+  - Use linear light for `"light"` and encoded sRGB for `"srgb"`.
   - It may go above 1 and above alpha.
 - **Alpha** is the fraction of wallpaper to block.
 
@@ -296,7 +333,8 @@ The desktop result is `color + (1-shade)*wall` in sRGB. It relies on Hyprland SD
 
 Otorama paints while either channel has new samples above 7e−5, then for `settle_s` more seconds.
 After that it keeps the last frame or clears once, and stops all steps, frames and window checks.
-A look that starts in silence draws one frame and rests.
+In silence, `"keep"` starts with one frame and holds it, including the window positions.
+`"clear"` starts transparent.
 
 Sound wakes it with fresh windows, aged audio and one new step.
 The look keeps its stored state, and the time spent resting is not replayed.
@@ -305,14 +343,14 @@ An edit made at rest may repaint once. If it keeps the look's state, that repain
 
 ## Files, errors and live edits
 
-Use regular files inside the look folder. Links, absolute paths and `..` are errors.
+Use regular files inside the look folder. Links, absolute paths and empty, `.` or `..` path components are errors.
 
 Put `#include "path"` on its own line, with a path from the look's root, to share code between shaders.
 Includes are expanded before the preprocessor runs, and cycles are errors.
 Use exactly one built-in header per shader, and don't write `#extension` or `#line`. Comments are ignored for these checks.
 
-Errors give `relative-file:line`, counted from 1, with the list, pass index, shader stage and driver log.
-If a failure has no location of its own, the error names the line in `look.toml` that led to it.
+Shader errors give a file and line, counted from 1, with the list, pass index, shader stage and driver log.
+For errors without a shader location, check the entry in `look.toml`.
 
 Otorama watches the manifest, shaders, includes and data files, including files that are replaced.
 It swaps in the latest valid edit between frames.
@@ -336,7 +374,7 @@ Previews in the studio always restart from the beginning of the clip.
 | Files                                       | 64, and 64 MiB in total |
 | `look.toml`                                 | 64 KiB                  |
 | Include depth                               | 8 levels                |
-| One shader after includes                   | 1 MiB                   |
+| One shader file or expanded shader          | 1 MiB                   |
 | Params                                      | 64                      |
 | Buffers                                     | 7, at 32 MiB each       |
 | Textures                                    | 16                      |
@@ -347,7 +385,8 @@ Previews in the studio always restart from the beginning of the clip.
 | Threads per group                           | 256                     |
 | Compute invocations plus vertices per frame | 8,388,608               |
 
-- **Memory** includes decoded images, depth, mipmaps, the stage and the finish.
+- **Memory** includes buffers, decoded images, depth, mipmaps, sound textures, the stage and bloom.
+  - A crossfade also needs four bytes per output pixel for the old picture.
 - **The per-frame count** adds `init`, four runs of `step` and `draw`, each at its declared maximum.
 - Incomplete targets, undeclared inputs, mismatched layouts and anything past the device's own limits are also errors.
 
@@ -359,7 +398,6 @@ If the GPU context is lost, Otorama turns off the look that caused it and rebuil
 You don't need this section to write a look.
 It fixes the numbers so the studio and Otorama agree.
 Studio files named here are in [`studio/`](../studio/).
-Paths starting `3d0fd59:` are files in that commit.
 
 ### Clocks
 
@@ -382,7 +420,8 @@ If more than four ticks are due, the backlog is discarded and one tick starts at
 ### Delivered audio
 
 Every snapshot, even during catch-up, caps delivered audio at `D = min(t, newest sample stamp)`.
-`init` uses the first draw's inputs with `uDt = 0`.
+`init` uses the first draw's time with `uDt = 0`.
+At short lead the `uGlide` springs haven't moved yet, so `init` sees zeros.
 
 - Analysis runs through `A = D`.
 - When `t-D > .051`, A advances to t with zeros.
@@ -421,18 +460,18 @@ It can be up to three hops newer than row zero.
 - For `uLead` ≥ .140 it's the studio's centered Gaussian.
   - The center is `c = max(0, (H-S-(N-1)/96000)/.005)`, choosing N by the 48-band centers.
   - Hop age j ≥ 0 has weight `exp(-.5*((j-c)/9)^2)*clamp(2*c+1-j,0,1)`, then weights are normalized.
-- Otherwise it's the unrounded height of `Bar.advance` from `3d0fd59:src/motion.blood`.
+- Otherwise it's the unrounded spring height from [`motion.blood`](../src/motion.blood).
   - `step` and paint have independent cursors.
   - The spring steps are `uDt/.016` up and `uDt/.046` down, with no tilt or neighbor mix.
 
-**`uDetail` and `uHit`** are separate from the studio grid and follow `3d0fd59:src/{spectrum,motion}.blood`.
+**`uDetail` and `uHit`** use a separate grid in [`spectrum.blood`](../src/spectrum.blood) and [`motion.blood`](../src/motion.blood).
 
 - Hops are 256 samples, stamped at their exclusive end.
 - Five octave FFTs give 96 log bands from 30 Hz to 8 kHz.
 - Values are pre-gain dBFS clamped to −150…64, with −150 for missing data.
-- `uHit` is the hit from `Motion.step`, decaying to zero in 120 ms.
-- For bars and ring, run the distinct mixes and springs from `examples/costello.toml` in a draw compute pass.
-  - Run it once per paint, not per fixed tick.
+- `uHit` falls by 1 per 120 ms, down to zero.
+  - After the first draw it also catches the strongest new hit between frames, up to a second old.
+- [Bars](../examples/looks/bars/motion.comp) runs separate mixes and springs for the two strips and the ring once per paint.
 
 **Late batches.** Short `uGlide` and `uDetail` take the maximum of new hops through S.
 They ignore hops older than a tick or refresh, plus one block, plus 8 ms.
@@ -441,9 +480,12 @@ With no fresh hop they hold the last one for a block plus 8 ms, then go silent.
 
 ### Windows
 
-Windows use estimates at t.
-In the studio, scripted keys hold at S and never expire.
-Album colors come from the palette in Otorama and from the studio's album order there.
+The desktop estimates rectangles at t, easing toward changed bounds over 150 ms.
+It takes the new bounds immediately if the last report was stale, the window was invisible or the bounds changed at most 50 ms ago.
+For age in milliseconds since the last change, coverage is `clamp((age - 300) / 80, 0.05, cap)` with `cap` 0.4 for floating windows and 1 otherwise.
+
+The studio interpolates bounds and opacity at S with smoothstep and holds the last key without expiry.
+It uses `--cover` for album colors if supplied, otherwise the timeline's `album` array or the default colors.
 
 ### Indirect draws
 
@@ -454,13 +496,14 @@ After each compute pass the host issues `GL_ALL_BARRIER_BITS`.
 
 ### Finish
 
-The host uses the studio's `Finish` in `studio.py` and its shaders in `finish/`.
+The desktop [finish](../src/finish.blood) matches the studio's `Finish` in `studio.py` and its shaders in `finish/`.
 Bloom has six R11G11B10F levels, starting at half the stage size.
 The dither is stationary.
 
 `grade.frag` samples the stage bilinearly at output UVs and omits the wall term.
 `"srgb"` samples the encoded light and shade directly, with the same upscale.
 Color and shade are clamped separately to RGBA8.
+When switching looks with a picture on screen, the desktop fades from a snapshot of that picture over 280 ms with smoothstep.
 
 ### Rest
 
@@ -483,6 +526,7 @@ Robust GL access is required.
   - It sets `uInstances` for the strands, echoes, flares and seams.
   - It clamps delayed history indexes at both ends.
 - `notes.comp` runs at paint time and smooths `uDetail` into two rows of `notes` for tiled edges.
+- `roots.comp` places strands along window edges and counts them in `uInstances[4]`.
 - `fiber.vert` recovers local strand IDs from the cumulative ends of the seams.
 - `wall_luma` is a Corona param, not an engine input.
   - Set it by hand to the mean linear luminance of the visible wallpaper: 0.2126 R + 0.7152 G + 0.0722 B.
