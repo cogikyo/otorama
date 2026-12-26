@@ -1,0 +1,272 @@
+namespace otorama.spectrum
+
+pub const BANDS: u64 = 48
+priv const RATE: u64 = 48000
+priv const HOP: u64 = 256
+priv const SIZE: u64 = 512
+priv const OCTAVES: u64 = 5
+priv const HISTORY: u64 = 512
+
+@derive(Copy)
+priv struct Stereo {
+    l: f32 = 0.0
+    r: f32 = 0.0
+}
+
+@derive(Copy)
+priv struct Span {
+    index: u64
+    lo: f32
+    hi: f32
+    weight: f32
+}
+
+priv struct Octave {
+    ring: Vec<Stereo>
+    head: u64 = 0
+    spans: Vec<Span>
+}
+
+priv fn edge(i: u64) -> f32 {
+    30.0 * (16000.0f32 / 30.0).pow(i.to_f32() / BANDS.to_f32())
+}
+
+priv fn center(i: u64) -> f32 {
+    (edge(i) * edge(i + 1)).sqrt()
+}
+
+priv fn Octave.new(depth: u64) -> Octave {
+    let bins = (SIZE << depth).to_f32() / RATE.to_f32()
+    let spans: Vec<Span> = []
+    for band in 0..BANDS {
+        let ideal = std.f32.clamp((1800.0 / center(band)).log2(), 0.0, (OCTAVES - 1).to_f32())
+        let weight = 1.0 - (depth.to_f32() - ideal).abs()
+        if weight > 0.0 {
+            spans.push(Span { index: band * 2, lo: edge(band) * bins, hi: edge(band + 1) * bins, weight })
+        }
+    }
+    Octave { ring: Vec.filled(SIZE, Stereo {}), spans }
+}
+
+priv const KAISER_HALFBAND: [f32; 6] = [
+    0.3060525279, -0.0740847331, 0.0226559348, -0.0052858296, 0.0006723771, -0.0000102771
+]
+
+priv fn Octave.decimate(o: Octave) -> Stereo {
+    let mid = o.head + SIZE - 2 * KAISER_HALFBAND.len()
+    let sample = o.ring[mid % SIZE]
+    let l = 0.5 * sample.l
+    let r = 0.5 * sample.r
+    for i in 0..KAISER_HALFBAND.len() {
+        let offset = 2 * i + 1
+        let a = o.ring[(mid - offset) % SIZE]
+        let b = o.ring[(mid + offset) % SIZE]
+        l += KAISER_HALFBAND[i] * (a.l + b.l)
+        r += KAISER_HALFBAND[i] * (a.r + b.r)
+    }
+    Stereo { l, r }
+}
+
+priv struct Transform {
+    hann: Vec<f32>
+    re: Vec<f32>
+    im: Vec<f32>
+    levels: Vec<f32>
+}
+
+priv fn power_db(re: f32, im: f32) -> f32 {
+    let scale = 2.0 / SIZE.to_f32()
+    10.0 * std.f32.max(1.0e-15, (re * re + im * im) * scale * scale).log10()
+}
+
+priv fn Span.peak(s: Span, db: [f32]) -> f32 {
+    let start = s.lo.to_u64()
+    let stop = s.hi.ceil().to_u64()
+    let best: f32 = -150.0
+    for k in start..=stop {
+        let a = db[k - 1]
+        let b = db[k]
+        let c = db[k + 1]
+        let lo = s.lo - k.to_f32()
+        let hi = s.hi - k.to_f32()
+        if b > a && b >= c {
+            let slope = 0.5 * (c - a)
+            let curve = 0.5 * ((b - a) + (b - c))
+            let x = std.f32.clamp(0.5 * slope / curve, lo, hi)
+            best = std.f32.max(best, b + x * (slope - x * curve))
+        } else if lo <= 0.0 && hi >= 0.0 {
+            best = std.f32.max(best, b)
+        } else if lo > 0.0 {
+            best = std.f32.max(best, std.f32.lerp(b, c, lo))
+        } else {
+            best = std.f32.max(best, std.f32.lerp(b, a, -hi))
+        }
+    }
+    audio.fast_exp2(best / 6.0206)
+}
+
+priv fn Transform.add(mut t: Transform, o: Octave) {
+    if o.spans.is_empty() { return }
+    for i in 0..SIZE {
+        let sample = o.ring[(o.head + i) % SIZE]
+        t.re[i] = sample.l * t.hann[i]
+        t.im[i] = sample.r * t.hann[i]
+    }
+    audio.fft_radix2_inplace(mut t.re, mut t.im, SIZE)
+    let first = o.spans[0].lo.to_u64() - 1
+    let last = o.spans[o.spans.len() - 1].hi.ceil().to_u64() + 1
+    for i in first..=last {
+        let j = SIZE - i
+        let l = power_db(t.re[i] + t.re[j], t.im[i] - t.im[j])
+        let r = power_db(t.im[i] + t.im[j], t.re[j] - t.re[i])
+        t.re[i] = l
+        t.im[i] = r
+    }
+    for s in o.spans {
+        t.levels[s.index] += s.weight * s.peak(t.re)
+        t.levels[s.index + 1] += s.weight * s.peak(t.im)
+    }
+}
+
+priv struct Frame {
+    at: u64 = 0
+    hit: f32 = 0.0
+    spectrum: bool = false
+    db: Vec<f32>
+}
+
+pub struct Engine {
+    priv octaves: Vec<Octave>
+    priv fft: Transform
+    priv history: Vec<Frame>
+    priv count: u64 = 0
+    priv generation: u64 = 0
+    priv end_ns: u64 = 0
+    priv fill: u64 = 0
+    priv tail: u64 = 0
+    priv baseline: f32 = 0.0
+    priv peak: f32 = 0.0
+    priv fired: bool = false
+}
+
+pub fn Engine.new() -> Engine {
+    let octaves: Vec<Octave> = Vec.with_capacity(OCTAVES)
+    for i in 0..OCTAVES {
+        octaves.push(Octave.new(i))
+    }
+    let history: Vec<Frame> = Vec.with_capacity(HISTORY)
+    for _ in 0..HISTORY {
+        history.push(Frame { db: Vec.filled(BANDS * 2, 0.0) })
+    }
+    Engine {
+        octaves, history
+        fft: Transform {
+            hann: audio.hann_window(SIZE)
+            re: Vec.filled(SIZE, 0.0)
+            im: Vec.filled(SIZE, 0.0)
+            levels: Vec.filled(BANDS * 2, 0.0)
+        }
+    }
+}
+
+priv fn Engine.clear_input(mut e: Engine) {
+    for o in mut e.octaves {
+        for sample in mut o.ring { sample = Stereo {} }
+        o.head = 0
+    }
+    e.fill = 0
+    e.tail = 0
+    e.baseline = 0.0
+    e.peak = 0.0
+    e.fired = false
+}
+
+pub fn Engine.reset(mut e: Engine) {
+    e.generation += 1
+    e.count = 0
+    e.end_ns = 0
+    e.clear_input()
+}
+
+priv fn Engine.record(mut e: Engine, at: u64, hit: f32, spectrum: bool) {
+    let slot = e.count % HISTORY
+    if spectrum {
+        for x in mut e.fft.levels { x = 0.0 }
+        for o in e.octaves { e.fft.add(o) }
+        let peak: f32 = 0.0
+        for x in mut e.fft.levels {
+            peak = std.f32.max(peak, x)
+            x = 20.0 * x.log10()
+        }
+        if peak < 1.0e-6 && hit == 0.0 { return }
+        std.mem.swap(mut e.fft.levels, mut e.history[slot].db)
+    }
+    e.history[slot].at = at
+    e.history[slot].hit = hit
+    e.history[slot].spectrum = spectrum
+    e.count += 1
+}
+
+priv fn clean(x: f32) -> f32 {
+    if x.is_finite() && x.abs() >= 1.0e-6 { std.f32.clamp(x, -16.0, 16.0) } else { 0.0 }
+}
+
+pub fn Engine.push(mut e: Engine, pcm: [f32], end_ns: u64) {
+    let frames = pcm.len() / 2
+    if frames == 0 { return }
+    let start = end_ns.saturating_sub(frames * 1000000000 / RATE)
+    if start.saturating_sub(e.end_ns) > 50000000 && e.tail > 0 { e.clear_input() }
+    let offset: u64 = 0
+    while offset < frames {
+        let stop = std.num.min(offset + HOP - e.fill, frames)
+        for i in offset..stop {
+            let sample = Stereo { l: clean(pcm[2 * i]), r: clean(pcm[2 * i + 1]) }
+            let level = std.f32.max(sample.l.abs(), sample.r.abs())
+            if level > 0.0 {
+                e.peak = std.f32.max(e.peak, level)
+                let span = (SIZE + 4 * KAISER_HALFBAND.len()) << (OCTAVES - 1)
+                e.tail = 1 + (span + HOP - 1) / HOP
+            }
+            if e.tail == 0 { continue }
+            for o in mut e.octaves {
+                o.ring[o.head] = sample
+                o.head = (o.head + 1) % SIZE
+                if o.head % 2 != 0 { break }
+                sample = o.decimate()
+            }
+        }
+        e.fill += stop - offset
+        offset = stop
+        let full = e.fill == HOP
+        let hit = if !e.fired && e.peak > 0.001 {
+            std.f32.max(0.0, 1.0 - std.f32.max(0.001, e.baseline * 1.5) / e.peak)
+        } else { 0.0 }
+        if hit > 0.0 || (full && e.tail > 0) {
+            let stamp = end_ns.saturating_sub((frames - stop) * 1000000000 / RATE)
+            e.record(std.num.max(stamp, e.end_ns), hit, full)
+            e.fired = true
+        }
+        if full {
+            e.fill = 0
+            e.tail = e.tail.saturating_sub(1)
+            e.baseline = if e.tail == 0 { 0.0 } else { std.f32.max(e.peak, e.baseline * 0.95) }
+            e.peak = 0.0
+            e.fired = false
+        }
+    }
+    e.end_ns = end_ns
+}
+
+priv fn Engine.oldest(e: Engine) -> u64 {
+    e.count.saturating_sub(HISTORY)
+}
+
+pub fn Engine.next(e: Engine, cutoff_ns: u64) -> Option<u64> {
+    let lo = e.oldest()
+    let hi = e.count
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if e.history[mid % HISTORY].at <= cutoff_ns { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < e.count { .Some(e.history[lo % HISTORY].at) } else { .None }
+}
