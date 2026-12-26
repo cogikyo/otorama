@@ -19,7 +19,8 @@ priv const SOCKET_FLAGS: i32 = std.os.SOCK_NONBLOCK | std.os.SOCK_CLOEXEC
 priv const READ_NS: u64 = 2_000_000_000
 priv const REPLY_NS: u64 = 10_000_000_000
 priv const HIDE_NS: u64 = 440_000_000
-priv const START_NS: u64 = 60_000_000
+priv const LOCK_NS: u64 = 3_000_000_000
+priv const PROBE_NS: u64 = 60_000_000
 priv const MAX_PACKET: u64 = 4096
 pub const USAGE: str = "otorama ctl hide|show|reload|looks|look NAME|delay [SINK] MS|set LOOK PARAM VALUE"
 
@@ -147,15 +148,15 @@ pub linear struct Server {
 }
 
 pub fn open() -> Server needs { Unix, std.sys.Env } fails { Error } {
-    let deadline = std.perf.now_ns() + START_NS
     let path = endpoint()?
+    let deadline = std.perf.now_ns() + LOCK_NS
     let lock = loop {
         if move acquire(path)? is .Some(held) { break move held }
         if !retry(deadline)? { fail Error { message: "$path: another otorama server owns the socket" } }
     }
     errdefer std.os.close_quiet(move lock)
     let addr = address(path)
-    if stale(path, addr, deadline)? {
+    if stale(path, addr, std.perf.now_ns() + PROBE_NS)? {
         std.os.unlink(path) catch { e => fail Error { message: "cannot remove stale $path ($e)" } }
     }
     let listener = socket()?
