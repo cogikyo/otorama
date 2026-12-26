@@ -11,16 +11,14 @@ priv struct Interest { wd: i32, name: str }
 
 pub linear struct Watch {
     priv handles: std.sys.LinuxWatchHandles
+    priv dirs: Set<i32>
     priv files: Vec<Interest>
     priv due: Option<u64> = .None
 }
 
-priv fn handles() -> std.sys.LinuxWatchHandles needs { std.sys.Fs } fails { Error } {
-    std.sys.pal_watch_linux_open() catch { e => fail Error { message: "cannot watch scene files: $e" } }
-}
-
 pub fn Watch.open() -> Watch needs { std.sys.Fs } fails { Error } {
-    Watch { handles: handles()?, files: [] }
+    let handles = std.sys.pal_watch_linux_open() catch { e => fail Error { message: "cannot watch scene files: $e" } }
+    Watch { handles, dirs: Set.new(), files: [] }
 }
 
 pub fn Watch.close(move w: Watch) needs { std.sys.Fs } {
@@ -61,6 +59,7 @@ priv fn Watch.add(mut w: Watch, dir: str, name: str) needs { std.sys.Fs } fails 
     let mask = if name.is_empty() { SELF } else { SELF | CHILDREN }
     let wd = std.sys.pal_watch_linux_add_watch(w.fd(), dir, mask | ONLY_DIR | MASK_ADD)
     if wd < 0 { fail Error { message: "$dir:1: cannot watch directory; check permissions and inotify limits" } }
+    let _ = w.dirs.insert(wd)
     if name.is_empty() { return }
     for f in w.files {
         if wd == f.wd && name == f.name { return }
@@ -127,13 +126,14 @@ priv fn shader_error(path: str, bytes: [u8], at: u64) -> Error {
 }
 
 pub fn Watch.load(mut w: Watch, path: str) -> Scene needs { std.sys.Fs } fails { Error } {
-    w.due = .None
-    if !w.files.is_empty() {
-        let h = handles()?
-        std.sys.pal_watch_linux_close(w.handles.ifd, w.handles.ep)
-        w.handles = h
+    if !w.dirs.is_empty() {
+        for wd in w.dirs.items_view() { std.sys.pal_watch_linux_rm_watch(w.fd(), wd) }
+        w.dirs.clear()
         w.files.clear()
+        let buf: [u8; 8192] = [0; 8192]
+        while std.sys.pal_watch_linux_read(w.fd(), mut buf) > 0 {}
     }
+    w.due = .None
     let bytes = w.read(path)?
     let scene = parse(path, bytes)?
     let shaders: Map<str, str> = Map.new()
