@@ -130,6 +130,7 @@ priv fn Transform.add(mut t: Transform, o: Octave) {
 
 priv struct Frame {
     at: u64 = 0
+    block_ms: f32 = 0.0
     hit: f32 = 0.0
     spectrum: bool = false
     correction: f32 = 0.0
@@ -143,6 +144,7 @@ pub struct Engine {
     priv count: u64 = 0
     priv generation: u64 = 0
     priv end_ns: u64 = 0
+    priv phase: u64 = 0
     priv fill: u64 = 0
     priv tail: u64 = 0
     priv baseline: f32 = 0.0
@@ -179,6 +181,7 @@ priv fn Engine.clear_input(mut e: Engine) {
         o.head = 0
     }
     e.fill = 0
+    e.phase = 0
     e.tail = 0
     e.baseline = 0.0
     e.peak = 0.0
@@ -193,7 +196,7 @@ pub fn Engine.reset(mut e: Engine) {
     e.clear_input()
 }
 
-priv fn Engine.record(mut e: Engine, at: u64, hit: f32, spectrum: bool) {
+priv fn Engine.record(mut e: Engine, at: u64, block_ms: f32, hit: f32, spectrum: bool) {
     let slot = e.count % HISTORY
     if spectrum {
         for x in mut e.fft.levels { x = 0.0 }
@@ -213,6 +216,7 @@ priv fn Engine.record(mut e: Engine, at: u64, hit: f32, spectrum: bool) {
         std.mem.swap(mut e.fft.levels, mut e.history[slot].db)
     }
     e.history[slot].at = at
+    e.history[slot].block_ms = block_ms
     e.history[slot].hit = hit
     e.history[slot].spectrum = spectrum
     e.count += 1
@@ -227,6 +231,8 @@ pub fn Engine.push(mut e: Engine, pcm: [f32], end_ns: u64) {
     if frames == 0 { return }
     let start = end_ns.saturating_sub(frames * 1000000000 / RATE)
     if start.saturating_sub(e.end_ns) > 50000000 && e.tail > 0 { e.clear_input() }
+    let total_ns = (e.phase + frames) * 1000000000 / RATE
+    let block_ms = std.num.min(frames, 2048).to_f32() * 1000.0 / RATE.to_f32()
     let offset: u64 = 0
     while offset < frames {
         let stop = std.num.min(offset + HOP - e.fill, frames)
@@ -253,8 +259,9 @@ pub fn Engine.push(mut e: Engine, pcm: [f32], end_ns: u64) {
             std.f32.max(0.0, 1.0 - std.f32.max(0.001, e.baseline * 1.5) / e.peak)
         } else { 0.0 }
         if hit > 0.0 || (full && e.tail > 0) {
-            let stamp = end_ns.saturating_sub((frames - stop) * 1000000000 / RATE)
-            e.record(std.num.max(stamp, e.end_ns), hit, full)
+            let hop_ns = (e.phase + stop) * 1000000000 / RATE
+            let stamp = end_ns.saturating_sub(total_ns - hop_ns)
+            e.record(std.num.max(stamp, e.end_ns), block_ms, hit, full)
             e.fired = true
         }
         if full {
@@ -265,6 +272,7 @@ pub fn Engine.push(mut e: Engine, pcm: [f32], end_ns: u64) {
             e.fired = false
         }
     }
+    e.phase = (e.phase + frames) % RATE
     e.end_ns = end_ns
 }
 
