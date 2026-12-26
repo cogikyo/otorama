@@ -62,14 +62,14 @@ y = -200
 width = 400
 height = 400
 attack_ms = 8
-release_ms = 180
+release_ms = 120
 gain_db = -18
 tilt_db = 0
 
 [view.params]
 color = "#6380ec"
 radius = 90
-reach = 0.4
+reach = 0.6
 spokes = 180
 thickness = 3.5
 rotation = 1.795195802
