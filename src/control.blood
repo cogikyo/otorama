@@ -17,6 +17,7 @@ priv const MSG_TRUNC: i32 = 0x20
 priv const SO_PEERCRED: i32 = 17
 priv const READ_NS: u64 = 2_000_000_000
 priv const REPLY_NS: u64 = 10_000_000_000
+priv const HIDE_NS: u64 = 450_000_000
 priv const MAX_PACKET: u64 = 4096
 priv const USAGE: str = "expected: otorama ctl hide|show|reload|set VIEW PARAM VALUE"
 
@@ -103,18 +104,28 @@ priv fn socket() -> i32 needs { Unix } fails { Error } {
     fd
 }
 
-priv fn remove_stale(path: std.ffi.CStr, addr: Address) needs { Unix } fails { Error } {
-    let .Some(old) = stat(path)? else { return }
+priv fn acquire(path: str) -> i32 needs { Unix, std.mem.Arena } fails { Error } {
+    let lock_path = std.ffi.CStr.from_str("$path.lock") catch { std.Malformed { .. } => fail Error { message: "invalid lock path" } }
+    let lock = Unix.open(lock_path, 0o2000000 | 0o400000 | 0o4000 | 0o100, 0o600)
+    if lock < 0 { fail Error { message: "cannot open $path.lock" } }
+    errdefer { let _ = Unix.close(lock) }
+    if Unix.lock(lock, 2 | 4) < 0 { fail Error { message: "$path: another otorama server owns the socket" } }
+    let .Some(node) = stat(lock_path)? else { fail Error { message: "missing $path.lock" } }
+    if node.uid != Unix.uid() || node.mode & 0o170077 != 0o100000 {
+        fail Error { message: "$path.lock: expected a private regular lock file" }
+    }
+    lock
+}
+
+priv fn stale(path: std.ffi.CStr, addr: Address) -> bool needs { Unix } fails { Error } {
+    let .Some(old) = stat(path)? else { return false }
     if old.mode & 0o170000 != 0o140000 || old.uid != Unix.uid() {
         fail Error { message: "refusing to replace otorama.sock: expected this user's socket" }
     }
     let probe = socket()?
     defer { let _ = Unix.close(probe) }
     let _ = Unix.connect(probe, addr, 110) catch {
-        std.os.Errno { code } if code == std.os.ECONNREFUSED => {
-            if Unix.unlink(path) < 0 { fail Error { message: "cannot remove stale otorama.sock" } }
-            return
-        }
+        std.os.Errno { code } if code == std.os.ECONNREFUSED => return true
         std.os.Errno { code } => fail Error { message: "cannot confirm stale socket (errno $code)" }
     }
     fail Error { message: "another server is listening on otorama.sock" }
@@ -141,13 +152,12 @@ pub fn open() -> Server needs { Unix, std.sys.Env } fails { Error } {
     provide { std.mem.Arena } {
         let path = endpoint()?
         let cpath = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => fail Error { message: "invalid socket path" } }
-        let lock_path = std.ffi.CStr.from_str("$path.lock") catch { std.Malformed { .. } => fail Error { message: "invalid lock path" } }
-        let lock = Unix.open(lock_path, 0o2000000 | 0o400000 | 0o4000 | 0o100, 0o600)
-        if lock < 0 { fail Error { message: "cannot open $path.lock" } }
+        let lock = acquire(path)?
         errdefer { let _ = Unix.close(lock) }
-        if Unix.lock(lock, 2 | 4) < 0 { fail Error { message: "$path: another otorama server owns the socket" } }
         let addr = address(path)
-        remove_stale(cpath, addr)?
+        if stale(cpath, addr)? && Unix.unlink(cpath) < 0 {
+            fail Error { message: "cannot remove stale otorama.sock" }
+        }
         let listener = socket()?
         errdefer { let _ = Unix.close(listener) }
         if Unix.bind(listener, addr, 110) < 0 { fail Error { message: "cannot bind $path" } }
@@ -290,14 +300,15 @@ pub fn Server.next(mut s: Server, now_ns: u64) -> Option<Request> needs { Unix }
         }
         s.serial += 1
         s.peers[i].id = s.serial
-        s.peers[i].expires = now_ns + REPLY_NS
+        s.peers[i].expires = now_ns + if cmd is .Hide { HIDE_NS } else { REPLY_NS }
         return .Some(Request { id: s.serial, command: cmd })
     }
     .None
 }
 
 pub fn ctl(args: [str]) needs { Unix, std.sys.Env } fails { Error } {
-    let _ = command(args)?
+    let hide = command(args)? is .Hide
+    let deadline = std.perf.now_ns() + if hide { HIDE_NS } else { REPLY_NS }
     let packet = ""
     for arg in args {
         if !packet.is_empty() { packet.push("\0") }
@@ -308,6 +319,15 @@ pub fn ctl(args: [str]) needs { Unix, std.sys.Env } fails { Error } {
     let fd = socket()?
     defer { let _ = Unix.close(fd) }
     let _ = Unix.connect(fd, address(path), 110) catch {
+        std.os.Errno { code } if hide && (code == std.os.ENOENT || code == std.os.ECONNREFUSED) => {
+            provide { std.mem.Arena } {
+                let lock = acquire(path)?
+                defer { let _ = Unix.close(lock) }
+                let cpath = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => fail Error { message: "invalid socket path" } }
+                let _ = stale(cpath, address(path))?
+                return
+            }
+        }
         std.os.Errno { code } => fail Error { message: "cannot connect to $path (errno $code)" }
     }
     if !same_user(fd) { fail Error { message: "$path: unexpected server user" } }
@@ -315,7 +335,10 @@ pub fn ctl(args: [str]) needs { Unix, std.sys.Env } fails { Error } {
         fail Error { message: "failed to send control request" }
     }
     let poll = std.os.PollFd { fd, events: 1, revents: 0 }
-    if Unix.poll(mut poll, 1, 10_000) <= 0 { fail Error { message: "no control acknowledgement within 10 seconds" } }
+    let now = std.perf.now_ns()
+    if now >= deadline || Unix.poll(mut poll, 1, ((deadline - now) / 1_000_000).to_i32()) <= 0 {
+        fail Error { message: "timed out waiting for control acknowledgement" }
+    }
     let reply = receive(fd)?
     if reply == "ok" { return }
     if reply.starts_with("error ") { fail Error { message: reply[6..reply.len()].clone() } }
