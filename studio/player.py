@@ -9,21 +9,20 @@ from signals import Signals
 
 
 class Player:
-    def __init__(self, m, finish, desktop, start, pcm, lead, fps, dump=None):
+    def __init__(self, m, finish, desktop, start, pcm, lead, fps):
         self.m, self.finish, self.desktop = m, finish, desktop
         self.ctx = desktop.ctx
         self.start, self.fps, self.hz = start, fps, m.hz
         self.anchor = self.step = self.next_tick = 0
-        self.audio = Signals(pcm, lead, fps)
-        self.dump = dump
+        self.audio = Signals(pcm, start, lead, fps)
         self.last = start - 1
         self.loud = None
         self.rest = False
         self.history_row = None
         self.passes = Passes(m, desktop, finish.target)
-        self.snapshot("init", start, 0, 0)
+        self.snapshot("init", start, 0)
 
-    def snapshot(self, phase, sample, dt, frame):
+    def snapshot(self, phase, sample, dt):
         self.audio.read(sample, phase, dt)
         self.desktop.at(sample / RATE)
         self.passes.values = {
@@ -39,8 +38,6 @@ class Player:
             if name != "uHistory" or self.history_row != self.audio.row:
                 self.passes.upload(name, array)
         self.history_row = self.audio.row
-        if self.dump and (phase != "init" or self.m.lists["init"]):
-            self.audio.dump(self.dump, frame, phase, self.passes)
 
     def frame(self, frame, measured):
         now = self.start + frame * RATE // self.fps
@@ -89,12 +86,12 @@ class Player:
             for _ in range(due):
                 self.step += 1
                 self.snapshot(
-                    "step", self.anchor + self.next_tick * period, 1 / self.hz, frame
+                    "step", self.anchor + self.next_tick * period, 1 / self.hz
                 )
                 with timer():
                     self.passes.run("step")
                 self.next_tick += 1
-        self.snapshot("draw", now, 1 / self.fps, frame)
+        self.snapshot("draw", now, 1 / self.fps)
         with timer():
             self.finish.target.use()
             self.finish.target.clear()

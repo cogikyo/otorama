@@ -4,6 +4,7 @@ from audio import RATE
 
 
 HOP = 256
+WARMUP = 2 * RATE // HOP
 KAISER = np.array(
     [
         0.3060525279,
@@ -39,9 +40,9 @@ def sin01(u):
 class Detail:
     def __init__(self, pcm):
         self.pcm = pcm
-        self.stamp = 0
+        self.hop = 0
         self.samples = np.zeros((5, 512, 2), "f4")
-        self.parity = [0] * 5
+        self.parity = [0] * 4
         self.tail = self.settle = 0
         self.baseline = self.strength = self.hit_at = 0
         self.groups = np.full(12, -85, "f4")
@@ -141,7 +142,7 @@ class Detail:
         if not self.tail:
             block = block[active.argmax() :]
         if active.any():
-            self.tail = 1 + ((512 + 24) * 16 + 255) // 256
+            self.tail = 1 + ((512 + 24) * 16 + HOP - 1) // HOP
         self.push(block)
         db = self.spectrum()
         floor = max(-85, db.max() - 65)
@@ -169,19 +170,22 @@ class Detail:
     def at(self, now, period):
         missed = 0.0
         fresh = None
-        while self.stamp + HOP <= min(now, len(self.pcm)):
-            block = self.pcm[self.stamp : self.stamp + HOP]
-            self.stamp += HOP
+        end = min(now, len(self.pcm)) // HOP
+        start = max(0, end - WARMUP) if self.first else self.hop
+        for i in range(start, end):
+            stamp = (i + 1) * HOP
+            block = self.pcm[stamp - HOP : stamp]
             db, hit = self.record(block)
             if hit:
-                self.strength = max(hit, self.pulse(self.stamp))
-                self.hit_at = self.stamp
-                if not self.first and now - self.stamp <= RATE:
+                self.strength = max(hit, self.pulse(stamp))
+                self.hit_at = stamp
+                if not self.first and now - stamp <= RATE:
                     missed = max(missed, hit)
-            if db is not None and now - self.stamp <= period + HOP + 384:
-                self.last_at = self.stamp
+            if db is not None and now - stamp <= period + HOP + 384:
+                self.last_at = stamp
                 self.last = db
                 fresh = db if fresh is None else np.maximum(fresh, db)
+        self.hop = end
         self.first = False
         if fresh is None:
             fresh = (

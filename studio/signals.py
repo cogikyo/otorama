@@ -1,5 +1,4 @@
 from collections import deque
-import json
 
 import numpy as np
 
@@ -51,17 +50,16 @@ class Bars:
 
 
 class Signals:
-    def __init__(self, pcm, lead, fps):
+    def __init__(self, pcm, start, lead, fps):
         self.pcm = pcm
         self.lead = lead
-        self.bank = Audio(pcm)
+        self.bank = Audio(pcm, start)
         self.detail = Detail(pcm)
         self.period = RATE / fps
         self.centered = Centered(lead) if lead >= 0.14 * RATE else None
         if not self.centered:
             self.rows = deque(maxlen=int((lead + self.period + 384) / HOP) + 10)
             self.cursors = {"step": Bars(), "draw": Bars()}
-        self.last_row = None
 
     def advance(self, stamp, delivered):
         b = self.bank
@@ -105,14 +103,6 @@ class Signals:
         else:
             glide = self.cursors[phase].at(self.rows, now, dt)
         self.row = b.tick // 4
-        self.clocks = {
-            "S": now,
-            "t": capture,
-            "D": delivered,
-            "A": at,
-            "H": b.tick * HOP,
-            "R": self.row * 960,
-        }
         self.values = {
             "uLead": self.lead / RATE,
             "uAhead": max(0, delivered - now) / RATE,
@@ -129,17 +119,3 @@ class Signals:
             self.textures["uDetail"], self.values["uHit"] = self.detail.at(
                 now, self.period
             )
-
-    def dump(self, file, frame, phase, passes):
-        m = passes.m
-        count = 256 if self.last_row is None else min(256, self.row - self.last_row)
-        self.last_row = self.row
-        row = {"frame": frame, "phase": phase, **self.clocks, **passes.values}
-        row["uKind"] = [p.get("kind", 0) for p, _ in m.lists[phase]]
-        row["params"] = {k: np.asarray(v, "f4").tolist() for k, v in m.params.items()}
-        for name, value in passes.values.items():
-            if isinstance(value, float):
-                row[name] = float(np.float32(value))
-        for name, array in {**passes.arrays, **self.textures}.items():
-            row[name] = (array[:count] if name == "uHistory" else array).tolist()
-        file.write(json.dumps(row, separators=(",", ":"), allow_nan=False) + "\n")

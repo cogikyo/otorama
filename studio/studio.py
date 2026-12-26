@@ -1,7 +1,5 @@
 import argparse
-from contextlib import contextmanager, nullcontext
-import gzip
-import hashlib
+from contextlib import contextmanager
 import json
 import math
 import os
@@ -199,17 +197,15 @@ def measure(stage, frames):
 def movie(player, out, frames, samples, tail):
     screen = player.finish.screen
     sheet = Sheet(screen.size, frames)
-    digest = hashlib.blake2b(digest_size=16)
-    with encoder(f"{out}.mp4", screen.size, player.fps, samples, tail) as video:
+    with encoder(Path(f"{out}.mp4"), screen.size, player.fps, samples, tail) as video:
         for frame in range(frames):
             player.frame(frame, measured=False)
             pixels = screen.read(components=4)
-            digest.update(pixels)
             sheet.add(frame, pixels)
             video.write(pixels)
     sheet.save(f"{out}.png")
     print(f"{out}.mp4  {frames} frames", flush=True)
-    return {"sheet_frames": sheet.indices, "pixels_blake2b_128": digest.hexdigest()}
+    return {"sheet_frames": sheet.indices}
 
 
 def render(args):
@@ -237,11 +233,9 @@ def render(args):
     mockups = not args.no_mockups and not args.paced
     desktop = Desktop(ctx, args.windows, args.cover, mockups, args.wallpaper)
 
-    def player(fps, dump=None):
+    def player(fps):
         ctx.enable_only(0)
-        return Player(
-            manifest, Finish(ctx, manifest), desktop, start, pcm, ahead, fps, dump
-        )
+        return Player(manifest, Finish(ctx, manifest), desktop, start, pcm, ahead, fps)
 
     out = args.out
     fps = 60 if args.paced else args.fps
@@ -267,17 +261,7 @@ def render(args):
         "mockups": mockups,
     }
     if not args.paced:
-        file = nullcontext()
-        if args.dump_inputs:
-            path = args.dump_inputs
-            path.parent.mkdir(exist_ok=True, parents=True)
-            file = (
-                gzip.open(path, "wt", compresslevel=1)
-                if path.suffix == ".gz"
-                else path.open("w")
-            )
-        with file as dump:
-            result.update(movie(player(fps, dump), out, frames, pcm[start:end], tail))
+        result.update(movie(player(fps), out, frames, pcm[start:end], tail))
     if not args.video_only:
         result.update(measure(player(60), (duration * 60 + RATE - 1) // RATE))
         print(
@@ -350,15 +334,9 @@ def main():
         "--video-only", action="store_true", help="skip the paced timing pass"
     )
     p.add_argument("--out", type=Path, help="output stem (default: out/LOOK)")
-    p.add_argument(
-        "--dump-inputs",
-        type=Path,
-        metavar="FILE",
-        help="record shader inputs as JSON lines (.gz to compress)",
-    )
     args = p.parse_args()
-    if sum([args.watch, args.paced, args.dump_inputs is not None]) > 1:
-        p.error("--watch, --paced and --dump-inputs cannot be combined")
+    if args.watch and args.paced:
+        p.error("--watch and --paced cannot be combined")
     if args.watch and args.length is None:
         args.length = 3
     if args.fps is None:

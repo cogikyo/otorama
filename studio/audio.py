@@ -7,6 +7,7 @@ import numpy as np
 RATE = 48000
 HOP = 240
 HZ = RATE // HOP
+RELEASE = 0.16
 EDGES = np.geomspace(30, 18000, 193)
 CENTERS = np.sqrt(EDGES[:-1] * EDGES[1:])
 
@@ -80,13 +81,14 @@ class Centered:
 
 
 class Audio:
-    def __init__(self, pcm):
+    def __init__(self, pcm, start):
         self.pcm = pcm
-        self.tick = -1
         self.wave = np.zeros((4096, 2), "f4")
         self.fine = np.zeros((192, 4), "f4")
         self.bands = np.zeros((48, 2), "f4")
         self.history = np.zeros((256, 192, 4), "f4")
+        warmup = 4 * len(self.history) + math.ceil(20 * RELEASE * HZ)
+        self.tick = max(-1, start // HOP - warmup)
         split = np.searchsorted(CENTERS, 400)
         self.banks = FilterBank(4096, 0, split), FilterBank(1024, split, 192)
         self.energy = np.zeros(3 * HZ)
@@ -106,7 +108,7 @@ class Audio:
         db = np.clip(1 + np.log10(np.maximum(raw, 1e-6)) * (20 / 72), 0, 1)
         smooth = self.fine[:, 2:]
         decay = np.where(
-            db > smooth, math.exp(-1 / (HZ * 0.018)), math.exp(-1 / (HZ * 0.16))
+            db > smooth, math.exp(-1 / (HZ * 0.018)), math.exp(-1 / (HZ * RELEASE))
         )
         smooth[:] = db + decay * (smooth - db)
         self.bands[:] = raw.reshape(48, 4, 2).max(axis=1)
