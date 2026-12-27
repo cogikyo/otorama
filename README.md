@@ -32,6 +32,9 @@ Without a user config, [the default scene](examples/config.toml) plays Corona on
 Press Ctrl+C in this terminal to stop Otorama.
 Keep `examples/` beside the executable, or put its contents under `share/otorama/` next to the `bin/` directory.
 
+For a local Arch package, use `base-devel` and `blood-lang-bin` 0.0.21, then run `blood pkg fetch` and `makepkg -D packaging/arch` at the repository root.
+The [PKGBUILD](packaging/arch/PKGBUILD) builds the current Git commit and ignores uncommitted edits.
+
 ## Switch looks
 
 In another terminal:

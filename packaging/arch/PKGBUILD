@@ -1,0 +1,32 @@
+_repo=$(git rev-parse --show-toplevel) || return
+_commit=$(git rev-parse --verify HEAD) || return
+
+pkgname=otorama
+pkgver=0.r$(git rev-list --count "$_commit").g${_commit:0:12}
+pkgrel=1
+pkgdesc='Music visualizer for PipeWire and Wayland'
+arch=('x86_64')
+url='https://github.com/cogikyo/otorama'
+license=('Unlicense')
+depends=('glibc' 'libatomic' 'libglvnd' 'libpipewire' 'libpng' 'wayland')
+makedepends=('blood-lang-bin=0.0.21' 'clang>=16' 'git')
+
+prepare() {
+	set -o pipefail
+	git -C "$_repo" archive --prefix="$pkgname-$pkgver/" "$_commit" \
+		package.blood package.lock src examples UNLICENSE | bsdtar -xf -
+	cd "$pkgname-$pkgver"
+	blood pkg fetch --offline
+}
+
+build() {
+	cd "$pkgname-$pkgver"
+	BLOOD_OFFLINE=1 blood build -o otorama
+}
+
+package() {
+	cd "$pkgname-$pkgver"
+	install -Dm755 otorama "$pkgdir/usr/bin/otorama"
+	install -Dm644 UNLICENSE "$pkgdir/usr/share/licenses/otorama/UNLICENSE"
+	cp -r examples "$pkgdir/usr/share/otorama"
+}

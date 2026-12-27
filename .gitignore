@@ -1,4 +1,7 @@
 /.blood/
 /otorama
 /out/
+/packaging/arch/src/
+/packaging/arch/pkg/
+/packaging/arch/*.pkg.tar.*
 __pycache__/
