@@ -1,6 +1,7 @@
 shared vec2 level[48];
 shared vec4 bands[192];
 shared vec2 tone[192];
+const int batch=8;
 
 float mono(int i, int row){
     return dot(texelFetch(uHistory,ivec2(i,clamp(row,0,255)),0).xy,vec2(.5));
@@ -14,7 +15,8 @@ void measure(int i){
     float preview=0.;
     float treble=0.;
     if(row>=13 && i<13){
-        for(int k=0;k<192;k++){
+        for(int first=0;first<192;first+=batch) for(int j=0;j<batch;j++){
+            int k=first+j;
             float x=mono(k,row-1-i);
             preview+=x*x;
             if(k>=128) treble=max(treble,x);
@@ -53,7 +55,8 @@ void hear(){
     float strongest=0.;
     float candidate=note;
     float previous=0.;
-    for(int i=0;i<192;i++){
+    for(int first=0;first<192;first+=batch) for(int j=0;j<batch;j++){
+        int i=first+j;
         sum.xyz+=bands[i].xyz;
         sum.w=max(sum.w,bands[i].w);
         total[i<51 ? 0 : i<126 ? 1 : 2]+=tone[i].y;
