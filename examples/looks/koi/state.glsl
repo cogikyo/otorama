@@ -1,8 +1,6 @@
 const vec2 screen = vec2(3840.,2160.);
 const float pi = 3.14159265359;
 const float tau = 2.*pi;
-const int strips = 510;
-const int simple = 186;
 
 struct Fish {
     vec2 pos;

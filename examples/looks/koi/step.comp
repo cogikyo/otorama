@@ -372,12 +372,8 @@ void main() {
             if (wide)
                 for (int n=3;n<6;n++) stroke[n].w=smoothstep(0.,1.,shoal)*awake;
         }
-        bool up=stroke[0].z>0.;
-        uint below=shoal>0. ? 6u : stroke[0].z<1. ? 3u : 2u;
-        uInstances[0]=below*uint(simple);
-        uInstances[1]=below;
-        uInstances[2]=up ? uint(strips) : 0u;
-        uInstances[3]=up ? 1u : 0u;
+        uInstances[0]=shoal>0. ? 6u : stroke[0].z<1. ? 3u : 2u;
+        uInstances[1]=stroke[0].z>0. ? 1u : 0u;
     }
     memoryBarrierBuffer();
     barrier();

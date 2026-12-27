@@ -15,7 +15,7 @@ vec3 grain(uint index) {
     return vec3(v>>9)*(1./8388608.)+vec3(0.,0.,10.);
 }
 
-vec3 patchUV(int strip) {
+vec3 patchUV(int vertex) {
     const ivec3 coarse[9] = ivec3[9](
         ivec3(1,22,52), ivec3(2,22,26), ivec3(3,22,26),
         ivec3(4,12,14), ivec3(5,12,14), ivec3(0,52,44),
@@ -26,12 +26,16 @@ vec3 patchUV(int strip) {
         ivec3(6,64,14), ivec3(7,20,3), ivec3(8,20,3));
     int i=0;
     ivec3 grid=uKind==0 ? coarse[i] : patches[i];
-    while (i<8 && strip>=grid.z) {
-        strip-=grid.z;
+    int stride=2*grid.y+4;
+    while (i<8 && vertex>=stride*grid.z) {
+        vertex-=stride*grid.z;
         i++;
         grid=uKind==0 ? coarse[i] : patches[i];
+        stride=2*grid.y+4;
     }
-    return vec3(vec2(min(gl_VertexID/2,grid.y),strip+gl_VertexID%2)/vec2(grid.yz),grid.x);
+    int strip=vertex/stride;
+    int k=clamp(vertex%stride-1,0,stride-3);
+    return vec3(vec2(k/2,strip+k%2)/vec2(grid.yz),grid.x);
 }
 
 float widthAt(float t) {
@@ -42,10 +46,9 @@ float widthAt(float t) {
 
 void main() {
     bool points = (uKind & 1)!=0;
-    int instance=points ? gl_InstanceID : gl_InstanceID/simple;
-    id = uKind>=2 ? 0 : 2-instance%3;
-    int n = uKind>=2 ? 0 : 3*(instance/3)+id;
-    vec3 param = points ? grain(uint(gl_VertexID)) : patchUV(gl_InstanceID%(uKind>=2 ? strips : simple));
+    id = uKind>=2 ? 0 : 2-gl_InstanceID%3;
+    int n = 3*(gl_InstanceID/3)+id;
+    vec3 param = points ? grain(uint(gl_VertexID)) : patchUV(gl_VertexID+1);
     beatInfo=stroke[n];
     scaleDetail=track[n].contact*vec2(1.,1.-smoothstep(24.,68.,track[n].width));
     vec4 rootPose=pose[n];
