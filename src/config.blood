@@ -28,7 +28,10 @@ pub fn Scene.named(s: Scene, output: str) -> bool { s.outputs.contains(output) }
 
 pub fn Scene.pick(s: Scene, score: u8) -> Option<str> {
     if s.rotation.is_empty() || !s.choice.is_empty() { return .None }
-    let id = s.rotation[score.to_u64() * s.rotation.len() / 256]
+    let low: u64 = 128
+    let high: u64 = 229
+    let offset = std.num.clamp(score.to_u64(), low, high) - low
+    let id = s.rotation[offset * s.rotation.len() / (high - low + 1)]
     if s.outputs.get_view("*") is .Some(current) && current != id { return .Some(id.clone()) }
     .None
 }

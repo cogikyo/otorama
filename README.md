@@ -157,7 +157,10 @@ looks = ["ink", "koi", "corona"]
 ```
 
 When a different song starts, Otorama checks the opening sound against its saved map.
-The map's energy score picks a look from the list, so turning up the volume won't change the choice.
+The map's energy score measures how close the song stays to its own loudest passages on average.
+Higher scores pick looks farther down the list.
+Turning up the volume won't change the choice.
+
 The current look stays on a first listen, repeat, seek or mid-song start.
 It also stays if the sound doesn't match or the new look isn't ready in the first two seconds.
 
