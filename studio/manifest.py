@@ -213,11 +213,12 @@ class Manifest:
             self.glow = number(glow, self.loc("glow"), 0, 4)
         inputs = 8 * (4096 + 48 + 48 + 96) + 16 * 192 * 256
         self.memory = 8 * math.prod(self.size) + 4 * math.prod(output) + 128 + inputs
+        self.bloom = []
         if self.glow:
-            self.memory += sum(
-                (8 if i < 6 else 4) * math.prod(max(1, n >> i) for n in self.size)
-                for i in range(1, 7)
-            )
+            for i in range(1, 7):
+                size = tuple(max(1, n >> i) for n in self.size)
+                self.bloom.append(size)
+                self.memory += 4 * math.prod(size)
         self.params, self.buffers, self.textures, self.images = {}, {}, {}, {}
         self.specs = {}
         names = set(RESERVED)

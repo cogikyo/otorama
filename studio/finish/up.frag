@@ -1,6 +1,6 @@
 #version 430
 in vec2 uv;
-uniform sampler2D src, base;
+uniform sampler2D src;
 out vec3 color;
 
 void main() {
@@ -9,5 +9,5 @@ void main() {
            + texture(src, uv + vec2(0, 2.0*h.y)).rgb + texture(src, uv + vec2(0, -2.0*h.y)).rgb;
     c += 2.0 * (texture(src, uv + vec2(-h.x, h.y)).rgb + texture(src, uv + h).rgb
               + texture(src, uv + vec2(h.x, -h.y)).rgb + texture(src, uv - h).rgb);
-    color = texture(base, uv).rgb + c * (0.8 / 12.0);
+    color = c * (0.8 / 12.0);
 }

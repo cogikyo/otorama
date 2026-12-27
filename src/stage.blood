@@ -193,8 +193,8 @@ pub fn Stage.prepare(s: Stage, inputs: u32, glow: bool) -> Extras needs { Gl } f
     if memory > otorama.config.MAX_STAGE { fail Error { reason:"stage exceeds 512 MiB" } }
     if glow && s.bloom.is_empty() {
         let main = s.images[s.main]
-        for i in 0..11 {
-            let level = (if i < 6 { i + 1 } else { 11 - i }).to_i32()
+        for i in 0..6 {
+            let level = (i + 1).to_i32()
             e.bloom.push(Image { w: std.num.max(1, main.w >> level), h: std.num.max(1, main.h >> level), format: 0x8C3A })
             allocate(mut e.bloom[i], false, [], mut memory)?
             framebuffer(mut e.bloom[i])?
@@ -317,19 +317,26 @@ priv fn issue(mut s: Stage, p: otorama.config.Pass, index: u64) needs { Gl } {
 priv fn finish(mut s: Stage, plan: Plan, gain: f32) needs { Gl } {
     Gl.disable(0x0B71)
     Gl.disable(0x0BE2)
-    let src = s.images[s.main]
-    for i in 0..s.bloom.len() {
-        target(s.bloom[i])
-        bind_texture(src, 0)
-        if i < 6 {
-            Gl.use_program(plan.down)
+    if !s.bloom.is_empty() {
+        Gl.use_program(plan.down)
+        let src = s.images[s.main]
+        for i in 0..s.bloom.len() {
+            target(s.bloom[i])
+            bind_texture(src, 0)
             Gl.int_uniform(0, if i == 0 { 1 } else { 0 })
-        } else {
-            Gl.use_program(plan.up)
-            bind_texture(s.bloom[10 - i], 1)
+            Gl.draw(4, 0, 3)
+            src = s.bloom[i]
         }
-        Gl.draw(4, 0, 3)
-        src = s.bloom[i]
+        Gl.use_program(plan.up)
+        blend("add")
+        let level = s.bloom.len() - 1
+        while level > 0 {
+            target(s.bloom[level - 1])
+            bind_texture(s.bloom[level], 0)
+            Gl.draw(4, 0, 3)
+            level -= 1
+        }
+        Gl.disable(0x0BE2)
     }
     s.gain = gain
     compose(s, plan, s.output)
@@ -341,7 +348,7 @@ priv fn compose(s: Stage, plan: Plan, output: Image) needs { Gl } {
     Gl.scalar(0, s.gain)
     Gl.scalar(1, s.weight)
     bind_texture(s.images[s.main], 0)
-    if !s.bloom.is_empty() { bind_texture(s.bloom[s.bloom.len() - 1], 1) }
+    if !s.bloom.is_empty() { bind_texture(s.bloom[0], 1) }
     if s.previous.id != 0 { bind_texture(s.previous, 2) }
     Gl.draw(4, 0, 3)
 }

@@ -51,15 +51,10 @@ class Finish:
         self.grade = Quad(ctx, "grade.frag")
         self.grade.program["gain"].value = manifest.glow
         self.grade.program["srgb"].value = manifest.finish == "srgb"
-        self.levels = []
-        if manifest.glow:
+        self.levels = [self.image(size) for size in manifest.bloom]
+        if self.levels:
             self.down = Quad(ctx, "down.frag")
             self.up = Quad(ctx, "up.frag")
-            for i in range(1, 7):
-                size = tuple(max(1, n >> i) for n in manifest.size)
-                self.levels.append(
-                    (self.image(size), self.image(size) if i < 6 else None)
-                )
 
     def image(self, size, dtype=None):
         if dtype:
@@ -72,13 +67,18 @@ class Finish:
     def draw(self):
         self.ctx.enable_only(0)
         light = src = self.target.color_attachments[0]
-        for down, _ in self.levels:
+        for down in self.levels:
             self.down.program["first"].value = src is light
             self.down.draw(down, src=src)
             src = down.color_attachments[0]
-        for down, up in reversed(self.levels[:-1]):
-            self.up.draw(up, src=src, base=down.color_attachments[0])
-            src = up.color_attachments[0]
+        if self.levels:
+            self.ctx.enable(gl.BLEND)
+            self.ctx.blend_equation = gl.FUNC_ADD
+            self.ctx.blend_func = gl.ONE, gl.ONE
+            for up in reversed(self.levels[:-1]):
+                self.up.draw(up, src=src)
+                src = up.color_attachments[0]
+            self.ctx.disable(gl.BLEND)
         self.grade.draw(self.layer, src=light, bloom=src)
 
     def present(self, desktop):
