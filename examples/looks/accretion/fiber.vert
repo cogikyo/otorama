@@ -7,6 +7,7 @@
 void main() {
     Sprite star;
     bool soft;
-    expose(gl_InstanceID, true, float(gl_VertexID / 2) / 320., star, soft);
+    int sampleIndex = (gl_InstanceID / 216) * 20 + gl_VertexID / 2;
+    expose(gl_InstanceID % 216, true, float(sampleIndex) / 320., star, soft);
     drawSprite(star, true);
 }

@@ -6,6 +6,8 @@ struct Sprite {
 const int limit = 182000;
 
 #ifndef FIBER
+const ivec2 grid = ivec2(4, 2);
+const int tiles = grid.x * grid.y;
 layout(std430)
 #ifndef EXPOSE
     readonly
@@ -13,7 +15,13 @@ layout(std430)
     buffer Grains {
     vec4 axes[limit];
     vec4 tints[limit];
+    uint totals[tiles];
+    int indices[tiles / 2 * limit];
 };
+
+int address(int tile, int rank) {
+    return (tile / 2) * limit + (tile % 2 == 0 ? rank : limit - 1 - rank);
+}
 #endif
 
 #ifndef EXPOSE

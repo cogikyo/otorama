@@ -26,4 +26,9 @@ void main() {
     if (soft) index = limit - 1 - index;
     axes[index] = star.axis;
     tints[index] = star.tint;
+    if (soft) return;
+    ivec2 cell = clamp(ivec2(star.axis.xy * grid), ivec2(0), grid - 1);
+    int tile = cell.x + grid.x * cell.y;
+    int rank = int(atomicAdd(totals[tile], 1u));
+    indices[address(tile, rank)] = index;
 }

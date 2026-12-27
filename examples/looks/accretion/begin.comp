@@ -1,7 +1,10 @@
 #version 430
 #include "lab.glsl"
-layout(local_size_x = 1) in;
+#define EXPOSE
+#include "sprite.glsl"
+layout(local_size_x = 64) in;
 void main() {
-    uInstances[0] = 0u;
-    uInstances[1] = 0u;
+    uint i = gl_LocalInvocationID.x;
+    if (i < 2) uInstances[i] = 0u;
+    if (i < totals.length()) totals[i] = 0u;
 }
