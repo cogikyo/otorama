@@ -11,20 +11,26 @@ vec3 intaglio(vec2 p) {
     vec3 sea = mix(inks.body,inks.edge,.54);
     vec3 c = mix(midnight,sea*.54,exp(-abs(h)*1.9));
     float relief = p.y+396.+crest+48.*paper.z;
-    float cut = relief + 193.*sin(relief*.0023+course*.61-paper.x*.38);
-    int bank = clamp(int(abs(cut)/69.),0,15);
-    float note = flutes[bank].x;
-    float etched = line(cut,24.,1.48+2.4*note);
     float cold = smoothstep(-820.,60.,relief);
     vec3 copper = mix(inks.foil,inks.sheet*.54,cold);
-    vec3 below = mix(midnight,sea*.07,cold);
-    below += copper*etched*(.024+.194*cold+.28*note);
-    c = mix(c,below,cover(relief));
+    float lowerMask = cover(relief);
+    if (lowerMask>0.) {
+        float cut = relief + 193.*sin(relief*.0023+course*.61-paper.x*.38);
+        int bank = clamp(int(abs(cut)/69.),0,15);
+        float note = flutes[bank].x;
+        float etched = line(cut,24.,1.48+2.4*note);
+        vec3 below = mix(midnight,sea*.07,cold);
+        below += copper*etched*(.024+.194*cold+.28*note);
+        c = mix(c,below,lowerMask);
+    }
     float upper = p.y-528.+162.*sin(course*.76+paper.x*.6);
-    int high = clamp(int(upper/53.),0,15);
-    float chime = flutes[high].y;
-    vec3 echo = mix(inks.edge*.17,inks.sheet*.084,chime);
-    c = mix(c,midnight+echo*line(upper,19.,1.72+2.55*chime)*exp(-max(upper,0.)*.0023),cover(-upper));
+    float upperMask = cover(-upper);
+    if (upperMask>0.) {
+        int high = clamp(int(upper/53.),0,15);
+        float chime = flutes[high].y;
+        vec3 echo = mix(inks.edge*.17,inks.sheet*.084,chime);
+        c = mix(c,midnight+echo*line(upper,19.,1.72+2.55*chime)*exp(-max(upper,0.)*.0023),upperMask);
+    }
     c = mix(c,copper,ribbon(relief,3.5));
     return c;
 }
@@ -71,11 +77,12 @@ vec3 woodcut(vec2 p,float fiber) {
 }
 
 vec3 scoreWake(vec3 c,vec2 p) {
-    if(occupied<=0. || p.x<55.) return c;
+    if(p.x<55.) return c;
     float signY = sign(p.y);
     float pitch = 3.+.0057*p.x;
     float distance = abs(p.y)-.031*p.x-10.;
     float slot = distance/pitch;
+    if (slot>=18.) return c;
     c = mix(c,inks.night*.55,occupied*smoothstep(55.,548.,p.x)*(1.-smoothstep(7.,18.,slot)));
     if(slot<0. || slot>=16.) return c;
     int band = int(slot);
@@ -110,18 +117,17 @@ vec3 upperWake(vec3 c,vec2 local) {
 }
 
 vec3 returnWake(vec3 c,vec2 screen) {
-    if (occupied<=0.) return c;
     float x = .5*uSize.x*px-screen.x;
     float y = screen.y+1080.;
     float pitch = 143.+28.*vigor+10.*paper.z;
-    float at = clamp(13.*(1.-uv.x),0.,14.);
-    int i = int(at);
-    vec2 pair = mix(flutes[i],flutes[i+1],smoothstep(0.,1.,fract(at)));
     float turn = paper.x*.69-.0021*x;
     float run = y-351.+x*(.523-.000094*x)+46.*sin(turn)+37.*paper.z;
     float page = run/pitch;
     float index = floor(page+.5);
     if (index< -3. || index>7.) return c;
+    float at = clamp(13.*(1.-uv.x),0.,14.);
+    int i = int(at);
+    vec2 pair = mix(flutes[i],flutes[i+1],smoothstep(0.,1.,fract(at)));
     float d = (page-index)*pitch;
     float note = flutes[clamp(5+int(index),0,15)].y;
     float pressure = mix(pair.x,note,.78);

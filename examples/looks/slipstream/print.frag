@@ -35,12 +35,13 @@ vec3 dart(vec3 c, vec2 p) {
     float wing = max(max(y - .392 * (x + 187.), x - 10.), x - .44 * y + 24.);
     float vane = max(max(y - .316 * (x + 92.), x - 26.), 17. + .085 * x - y);
     float nacelle = max(abs(y-14.) - 10., abs(x+30.)-46.);
-    float d = min(min(body,nacelle), min(wing, vane));
+    float mask = cover(min(min(body,nacelle), min(wing, vane)));
+    if (mask==0.) return c;
     vec3 jet = mix(ink, vec3(.003,.008,.019), cover(-p.y) * cover(y - .094*(x + 334.)));
     jet = mix(jet, vec3(.007,.018,.038), cover(.337*(x+176.)-p.y) * cover(-x-178.));
     jet += inks.foil*.34 * exp(-abs(x-20.)*.046 - abs(y-14.)*.12) * press.w;
     jet = mix(jet, inks.sheet, ribbon(p.y - .098*(x+328.), 1.65) * cover(abs(x+205.)-13.));
-    return mix(c, jet, cover(d));
+    return mix(c, jet, mask);
 }
 
 vec3 silk(vec2 p) {
@@ -126,32 +127,44 @@ vec3 offset(vec2 p, vec2 st, float grain) {
 #include "plates.glsl"
 
 vec4 history(float pos) {
-    return texture(trail,vec2(.5,clamp(pos,.5/256.,255.5/256.) + float(head)/256.));
+    return textureLod(trail,vec2(.5,clamp(pos,.5/256.,255.5/256.) + float(head)/256.),0.);
+}
+
+float swell(float grow, float channel) {
+    return 1. + grow*(channel-.66)*1.14;
 }
 
 vec3 exhaust(vec3 c, vec2 p) {
+    float fade = smoothstep(-80.,48.,p.x);
+    if (fade==0.) return c;
     float x = max(0.,p.x), y = p.y;
+    float axle = 14.*model + .023*x;
+    float d = abs(y) - axle;
+    float jet = exp(-abs(d)*.04 - x*.002) * fade*press.w;
+    vec3 glow = (inks.foil*.54+inks.sheet*.06) * jet*(1.-.66*occupied);
+    float radius = 6.*model + mix(.006,.016,vigor)*x;
+    float blur = px*.62 + x*mix(.002,.00056,occupied);
+    const float center = 14., spread = 86.;
+    float reach = radius*swell(1.,1.) + center + spread + blur;
+    if (x==0. || abs(d)>reach) return c+glow;
+
     float pos = (x-press.x+8.)/4096.;
     vec4 pulse = history(pos);
     vec4 pre = history(pos-.009);
     vec4 post = history(pos+.009);
     vec4 wave = (.5*pulse + .25*(pre+post))*smoothstep(-48.,48.,fresh-x);
     float channel = y>0. ? wave.r : wave.g;
-    float axle = 14.*model + .023*x;
     float grow = smoothstep(12.,122.,x);
-    float swell = 1. + grow*(channel-.66)*1.14;
-    float r = (6.*model + mix(.006,.016,vigor)*x)*swell*(1.-.47*occupied);
+    float r = radius*swell(grow,channel)*(1.-.47*occupied);
     float hit = max(press.z*exp(-x*.007),wave.b);
     r *= 1.-.56*grow*hit;
-    float d = abs(y) - axle;
     float e = smoothstep(0.,9.,x)*heat*(1.-smoothstep(0.,.25,1.-press.w-x*.00021));
-    float blur = px*.62 + x*mix(.002,.00056,occupied);
     float plume = e * (1.-smoothstep(r-blur,r+blur,abs(d)));
     vec3 pigment = medium==sunStock || medium==woodStock ? ink :
                    medium==cardStock ? inks.foil+inks.sheet*.2 : inks.foil;
     pigment = mix(pigment,inks.foil,wash);
     float edge = d-r;
-    if(y>0. && abs(edge-14.)<86.) {
+    if(y>0. && abs(edge-center)<spread) {
         vec2 uv = vec2(x*.022,d*.063);
         uv.x += .43*floor(uv.y);
         float seed = noise(uv);
@@ -161,8 +174,7 @@ vec3 exhaust(vec3 c, vec2 p) {
         c = mix(c,inks.sheet*.35,etched*(1.-rail*(1.-smoothstep(320.,1250.,x))));
     }
     c = mix(c, pigment*(1.-.71*occupied), plume);
-    float jet = exp(-abs(d)*.04 - x*.002) * smoothstep(-80.,48.,p.x)*press.w;
-    c += (inks.foil*.54+inks.sheet*.06) * jet*(1.-.66*occupied);
+    c += glow;
     float core = max(hit,exp(-x*.004));
     c = mix(c, inks.sheet*(1.4-1.06*occupied), ribbon(d, 2.*model+1.+x*.0006+2.*hit)*e*(medium==sunStock ? mix(1.,core,wash) : core));
     return c;
@@ -189,12 +201,16 @@ void main() {
     float x = max(p.x,0.);
     float curve = .000033+.000029*flight.w+.000021*cos(paper.x*1.4);
     p.y -= mix(curve,-.000022+.000004*flight.w,rail)*x*x;
-    float turn = previous<0 || wipe!=0 ? 1. : age-.055*smoothstep(-1600.,2700.,p.x);
-    float fold = smoothstep(0.,.103,turn);
-    float open = smoothstep(.103,.35+.15*smoothstep(-800.,2300.,p.x),turn);
-    hinge = 1.-fold + open + .076*smoothstep(.5,1.,open)*(1.-smoothstep(.46,.88,turn));
-    heat = smoothstep(0.,.44,hinge);
-    medium = turn < .103 ? previous : stock;
+    hinge = heat = 1.;
+    medium = stock;
+    if (previous>=0 && wipe==0 && age<1.) {
+        float turn = age-.055*smoothstep(-1600.,2700.,p.x);
+        float fold = smoothstep(0.,.103,turn);
+        float open = smoothstep(.103,.35+.15*smoothstep(-800.,2300.,p.x),turn);
+        hinge = 1.-fold + open + .076*smoothstep(.5,1.,open)*(1.-smoothstep(.46,.88,turn));
+        heat = smoothstep(0.,.44,hinge);
+        if (turn<.103) medium = previous;
+    }
     wash = 0.;
     float veil = 0.;
     if (wipe==2 && age<2.) {
@@ -215,12 +231,16 @@ void main() {
     if(wipe==1 && wash>0.) c = mix(c,intaglio(p),wash);
     if(veil>0.) c = mix(c,inks.night+inks.body*.036+inks.edge*.052,veil);
     c = mix(vec3(.003,.011,.026),c,smoothstep(0.,.25,hinge));
-    c += vec3(.14,.35,.63)*(1.-heat)*exp(-abs(p.y)*.009-abs(p.x+157.)*.002);
-    c = mix(c,inks.sheet,ribbon(p.y,2.+4.*(1.-hinge))*(1.-heat));
-    vec3 velvet = inks.night*.59+inks.body*.012+inks.edge*.021*exp(-abs(p.y)*.0017);
-    c = mix(c,velvet+c*.009,occupied);
-    c = returnWake(c,screen);
-    c = scoreWake(c,p);
+    if (heat<1.) {
+        c += vec3(.14,.35,.63)*(1.-heat)*exp(-abs(p.y)*.009-abs(p.x+157.)*.002);
+        c = mix(c,inks.sheet,ribbon(p.y,2.+4.*(1.-hinge))*(1.-heat));
+    }
+    if (occupied>0.) {
+        vec3 velvet = inks.night*.59+inks.body*.012+inks.edge*.021*exp(-abs(p.y)*.0017);
+        c = mix(c,velvet+c*.009,occupied);
+        c = returnWake(c,screen);
+        c = scoreWake(c,p);
+    }
     c = upperWake(c,local);
     c = exhaust(c,p);
     px /= model;
