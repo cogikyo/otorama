@@ -19,6 +19,10 @@ void main() {
     vec3 fog = textureLod(plate, uv, 0.).rgb * .5;
     vec2 delta = vec2(.0009, .0018);
     fog += (textureLod(plate, uv + delta, 0.).rgb + textureLod(plate, uv - delta, 0.).rgb) * .25;
+    if (fog == vec3(0.) || activeGain == 0.) {
+        gl_Position = vec4(2., 2., 0., 1.);
+        return;
+    }
     float focus = pow(seed.z, 7.);
     float size = 1.8 + 1.4 * seed.w + focus * 21.;
     p = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2. - 1.;
