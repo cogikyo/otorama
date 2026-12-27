@@ -74,7 +74,8 @@ Each entry in `params` declares a uniform and its default.
 
 In the scene, `params.bars.left_color = "#ff7f50"` changes the color on every screen that uses Bars.
 You can also give a color name from the scene's `colors` table or palette file.
-`./otorama ctl set bars left_color '#ff7f50'` overrides that setting until the next successful reload or switch.
+`./otorama ctl set bars left_color '#ff7f50'` overrides that setting until the next successful reload or `ctl look`.
+[Automatic switches](../README.md#choose-looks-by-song) keep the override.
 Scene and live values must match the original type. The studio uses the look's defaults.
 
 ### Textures

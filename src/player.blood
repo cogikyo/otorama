@@ -28,17 +28,23 @@ priv fn discard_stages(move stages: Vec<Replacement>) needs { otorama.render.Gl 
     }
 }
 
-priv fn replacements(mut h: Host, scene: otorama.config.Scene, candidate: otorama.render.Candidate, wake: std.sys.Waker)
-    -> Vec<Replacement> needs { Platform, std.tasks.Tasks } fails { otorama.render.Error, DisplayError } {
+priv fn replacements(mut h: Host, scene: otorama.config.Scene, candidate: otorama.render.Candidate, wake: std.sys.Waker, switch: Option<Switch>)
+    -> Option<Vec<Replacement>> needs { Platform, std.tasks.Tasks } fails { otorama.render.Error, DisplayError } {
     let out: Vec<Replacement> = []
     errdefer discard_stages(move out)
-    if h.hidden { return move out }
+    if h.hidden { return .Some(move out) }
     let requests: Vec<otorama.render.Request> = []
     for screen in h.display.screens {
         let .Some(index) = scene.index(screen.name) else { continue }
         let look = scene.looks[index]
         let p = layout(screen.mode)
         let inputs = candidate.plans[index].inputs
+        if switch.is_some() && scene.named(screen.name) {
+            if h.scene.index(screen.name) is .Some(old) && inputs == h.renderer.live.plans[old].inputs &&
+                candidate.plans[index].layouts == h.renderer.live.plans[old].layouts { continue }
+            discard_stages(move out)
+            return .None
+        }
         if h.panes.find_index({ pane => pane.output == screen.id }) is .Some(i) && h.panes[i].player is .Some(player) {
             let old = h.panes[i].index
             if look.compatible(h.scene.looks[old]) && h.renderer.live.plans[old].layouts == candidate.plans[index].layouts {
@@ -49,14 +55,14 @@ priv fn replacements(mut h: Host, scene: otorama.config.Scene, candidate: otoram
         }
         requests.push(otorama.render.Request { output: screen.id, index, width: p.buffer_width, height: p.buffer_height })
     }
-    if requests.is_empty() { return move out }
+    if requests.is_empty() { return .Some(move out) }
     let job = h.renderer.job()
     let (status, result) = scope {
         let task = fork {
             defer wake.wake()
             try job.upload(requests, scene.looks)
         }
-        let status = try drive(mut h, .Upload)
+        let status = try drive(mut h, if switch.is_some() { .Switch } else { .Upload })
         (move status, std.tasks.Task.join_ok(move task))
     }
     let stages = match move result {
@@ -71,7 +77,10 @@ priv fn replacements(mut h: Host, scene: otorama.config.Scene, candidate: otoram
         out.push(Replacement { output: requests[out.len() - offset].output, stage: .Some(move stage) })
     }
     if move status is .Err(err) { fail err }
-    if h.hidden || h.reload { return move out }
+    if h.hidden || !current(mut h, switch) {
+        discard_stages(move out)
+        return .None
+    }
     for i in 0..requests.len() {
         let index = requests[i].index
         let look = scene.looks[index]
@@ -88,7 +97,7 @@ priv fn replacements(mut h: Host, scene: otorama.config.Scene, candidate: otoram
             out[offset + i].stage = .Some(move stage)
         }
     }
-    move out
+    .Some(move out)
 }
 
 priv fn install(mut pane: Pane, mut ready: Replacement) needs { otorama.render.Gl } {

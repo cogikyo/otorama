@@ -21,6 +21,7 @@ pub struct Buffer {
 @derive(Copy, Eq)
 pub enum Phase { Init, Step, Draw }
 
+@derive(Eq)
 pub struct Pass {
     pub phase: Phase
     pub label: str
@@ -38,6 +39,7 @@ pub struct Pass {
     pub swap: Vec<[u64; 2]> = []
 }
 
+@derive(Eq)
 pub struct Look {
     pub id: str
     pub path: str

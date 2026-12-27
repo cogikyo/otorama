@@ -3,6 +3,7 @@ namespace otorama.songs
 priv const HOP: u64 = 5_000_000
 priv const FRAME: u64 = 20 * HOP
 priv const RAMP: u64 = 8_000_000_000
+priv const OPENING: u64 = 2_000_000_000
 priv const WINDOW: u64 = 14
 priv const RING: u64 = WINDOW * 20
 
@@ -159,6 +160,27 @@ priv fn Sample.acquire(mut s: Sample, song: Song, now: u64, hint: u64) -> u64 {
     origin
 }
 
+priv fn Sample.opening(s: Sample, song: Song, now: u64, hint: u64) -> u64 {
+    if s.n < RING + 19 { return 0 }
+    let elapsed = now.saturating_sub(hint)
+    let center = elapsed / FRAME
+    let best: f32 = 4.0
+    let origin: u64 = 0
+    for end in WINDOW..=std.num.min(song.levels.len(), center + WINDOW) {
+        for lag in 0..20 {
+            let age = end * FRAME + lag * HOP
+            let error = s.error(song, end, lag, true)
+            if error <= 16.0 && (age > elapsed + 2 * FRAME || elapsed > age + 2 * FRAME) { return 0 }
+            if age > elapsed + FRAME || elapsed > age + FRAME { continue }
+            if error < best {
+                best = error
+                origin = now.saturating_sub(age)
+            }
+        }
+    }
+    origin
+}
+
 priv struct Listen {
     hint: u64
     saved: Option<Song>
@@ -168,6 +190,9 @@ priv struct Listen {
     origin: u64 = 0
     since: u64 = 0
     agreed: u64 = 0
+    deadline: u64 = 0
+    opening: u64 = 0
+    expires: u64 = 0
 }
 
 priv fn gap(mut l: Listen) {
@@ -193,6 +218,14 @@ priv fn push(mut l: Listen, block: otorama.spectrum.Energy) {
         }
         if n % 20 != 0 { continue }
         if l.saved is .Some(song) {
+            if block.select && l.last < l.deadline && l.recording.is_some() {
+                let start = l.sample.opening(song, l.last, l.hint)
+                if start != 0 { l.deadline = std.num.min(l.deadline, start + OPENING) }
+                l.expires = if start != 0 && l.opening != 0 && start <= l.opening + 40_000_000 && l.opening <= start + 40_000_000 {
+                    std.num.min(l.deadline, l.last + 150_000_000)
+                } else { 0 }
+                l.opening = start
+            }
             if l.origin == 0 {
                 l.origin = l.sample.acquire(song, l.last, l.hint)
                 l.since = l.last
@@ -206,6 +239,20 @@ priv fn push(mut l: Listen, block: otorama.spectrum.Energy) {
             if l.origin != 0 { l.agreed += FRAME }
         }
     }
+}
+
+@repr(C) @derive(Copy, Eq)
+pub struct Selection {
+    pub start: u64 = 0
+    pub expires: u64 = 0
+    pub score: u8 = 0
+}
+
+priv fn selection(l: Listen) -> Selection {
+    if l.last < l.expires && l.recording.is_some() && l.saved is .Some(song) {
+        return Selection { start: l.hint, expires: l.expires, score: song.score }
+    }
+    Selection {}
 }
 
 priv fn cue(l: Listen) -> otorama.spectrum.Cue {

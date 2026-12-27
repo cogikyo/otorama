@@ -1,5 +1,11 @@
 namespace otorama.songs
 
+@repr(C) @derive(Copy)
+pub struct Notice {
+    cue: otorama.spectrum.Cue = otorama.spectrum.Cue {}
+    selection: Selection = Selection {}
+}
+
 pub extern service Link {
     fn pair(domain: i32, kind: i32, protocol: i32, @ptr mut ends: [i32]) -> i32 = "socketpair"
     fn start(mut thread: u64, attr: u64, entry: std.ffi.CFn<fn(u64) -> u64>, data: u64) -> i32 = "pthread_create"
@@ -8,8 +14,8 @@ pub extern service Link {
     fn worker() -> std.ffi.CFn<fn(u64) -> u64>
     fn push(fd: i32, block: otorama.spectrum.Energy, size: u64, flags: i32) -> i64 = "send"
     fn read(fd: i32, mut block: otorama.spectrum.Energy, size: u64, flags: i32) -> i64 = "recv"
-    fn notify(fd: i32, cue: otorama.spectrum.Cue, size: u64, flags: i32) -> i64 = "send"
-    fn receive(fd: i32, mut cue: otorama.spectrum.Cue, size: u64, flags: i32) -> i64 = "recv"
+    fn notify(fd: i32, notice: Notice, size: u64, flags: i32) -> i64 = "send"
+    fn receive(fd: i32, mut notice: Notice, size: u64, flags: i32) -> i64 = "recv"
 }
 
 priv const NO_SIGNAL: i32 = 0x4000
@@ -18,6 +24,8 @@ pub linear struct Client {
     priv fd: std.os.Fd
     priv cursor: u64 = 0
     priv end: u64 = 0
+    priv gap: u64 = 0
+    pub selection: Selection = Selection {}
 }
 
 priv fn Client.close(move c: Client) needs { std.os.Libc } {
@@ -44,16 +52,28 @@ pub fn open(player: str) -> Option<Client> needs { Link, std.os.Libc } {
     .Some(Client { fd: move fd })
 }
 
-pub fn update(move client: Option<Client>, mut a: otorama.spectrum.Analysis, batch: otorama.capture.Batch, frames: u64)
+pub fn Client.drain(mut c: Client, mut a: otorama.spectrum.Analysis) needs { Link } {
+    let notice = Notice {}
+    loop {
+        let n = Link.receive(c.fd.borrow().raw_fd(), mut notice, std.mem.size_of<Notice>(), 0)
+        if n < 0 { return }
+        if n == 0 { c.selection = Selection {}; return }
+        a.cue = notice.cue
+        c.selection = if notice.selection.start > c.gap { notice.selection } else { Selection {} }
+    }
+}
+
+pub fn update(move client: Option<Client>, mut a: otorama.spectrum.Analysis, batch: otorama.capture.Batch, frames: u64, select: bool)
     -> Option<Client> needs { Link, std.os.Libc } {
     let .Some(c) = move client else { return .None }
     let fd = c.fd.borrow().raw_fd()
-    let cue = otorama.spectrum.Cue {}
-    while Link.receive(fd, mut cue, std.mem.size_of<otorama.spectrum.Cue>(), 0) > 0 { a.cue = cue }
+    c.drain(mut a)
     let size = std.mem.size_of<otorama.spectrum.Energy>()
     let start = batch.end_ns.saturating_sub(frames * 1_000_000_000 / 48000)
     if batch.lost != 0 || (c.end != 0 && start > c.end + 5_000_000) {
         a.cue = otorama.spectrum.Cue {}
+        c.gap = std.num.max(c.end, batch.end_ns)
+        c.selection = Selection {}
         if Link.push(fd, otorama.spectrum.Energy {}, size, NO_SIGNAL) < 0 {
             Client.close(move c)
             return .None
@@ -62,6 +82,7 @@ pub fn update(move client: Option<Client>, mut a: otorama.spectrum.Analysis, bat
     if frames != 0 {
         c.end = batch.end_ns
         let block = a.energy(mut c.cursor)
+        block.select = select
         if block.count != 0 && Link.push(fd, block, size, NO_SIGNAL) < 0 {
             a.cue = otorama.spectrum.Cue {}
             Client.close(move c)
@@ -91,12 +112,13 @@ pub fn worker(data: u64) -> u64 {
 
 priv struct Session {
     track: Track = Track {}
+    previous: str = ""
     listen: Option<Listen> = .None
     cookie: u64 = 0
     next: u64 = 0
     sent: u64 = 0
     deadline: u64 = std.u64.MAX
-    last: otorama.spectrum.Cue = otorama.spectrum.Cue {}
+    last: Notice = Notice {}
 }
 
 priv fn Session.refresh(mut s: Session, move next: Track, now: u64, dir: str) needs { std.os.Libc, std.sys.Stdio } {
@@ -130,9 +152,11 @@ priv fn Session.refresh(mut s: Session, move next: Track, now: u64, dir: str) ne
     if supported {
         let start = s.track.status == "Stopped" || (changed && !s.track.status.is_empty())
         let recording: Option<Recording> = if start && next.position <= 100_000_000 { .Some(Recording {}) } else { .None }
+        let deadline = if recording.is_some() && s.previous != next.key { std.num.min(hint, s.sent) + OPENING } else { 0 }
         let saved = load(dir, next.key, next.length) ?? .None
-        s.listen = .Some(Listen { hint, saved, recording })
+        s.listen = .Some(Listen { hint, saved, recording, deadline })
     }
+    if playing && !next.key.is_empty() { s.previous = next.key.clone() }
     s.track = move next
 }
 
@@ -190,7 +214,7 @@ priv fn watch(fd: i32, bus: u64, player: str) needs { Link, Bus, std.Unsafe, std
         }
         let now = std.perf.now_ns()
         if now >= s.deadline {
-            s = Session { next: s.sent + 5_000_000_000 }
+            s = Session { next: s.sent + 5_000_000_000, previous: s.previous.clone() }
         }
         if !pending && now >= s.next {
             s.cookie = request(bus, player)
@@ -199,10 +223,15 @@ priv fn watch(fd: i32, bus: u64, player: str) needs { Link, Bus, std.Unsafe, std
             s.next = std.u64.MAX
             s.deadline = now + 500_000_000
         }
-        let cue = if s.listen is .Some(l) { cue(l) } else { otorama.spectrum.Cue {} }
-        if cue.drop != s.last.drop || cue.expires >= s.last.expires + 50_000_000 {
-            if Link.notify(fd, cue, std.mem.size_of<otorama.spectrum.Cue>(), NO_SIGNAL) < 0 { return }
-            s.last = cue
+        let notice = Notice {}
+        if s.listen is .Some(l) {
+            notice.cue = cue(l)
+            if s.cookie == 0 { notice.selection = selection(l) }
+        }
+        if notice.cue.drop != s.last.cue.drop || notice.cue.expires >= s.last.cue.expires + 50_000_000 ||
+            notice.selection != s.last.selection {
+            if Link.notify(fd, notice, std.mem.size_of<Notice>(), NO_SIGNAL) < 0 { return }
+            s.last = notice
         }
         let us: u64 = 0
         let events = Bus.events(bus)

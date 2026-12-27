@@ -49,7 +49,7 @@ In another terminal:
 
 `look NAME` switches every selected screen.
 `set LOOK PARAM VALUE` changes a number or color on an active look.
-Switching loads the new look's settings from disk.
+`ctl look` loads settings from disk and pins the look until `ctl reload`.
 `reload` returns to your saved scene.
 None of these commands writes a file.
 
@@ -79,6 +79,7 @@ Use `palette = "palette.toml"` to load `name = "#RRGGBB"` pairs from a file that
 
 Otorama checks `looks/NAME/` beside your config before the bundled [looks](examples/looks/).
 It watches the scene, palette and active looks, including files replaced on save.
+With [automatic selection](#choose-looks-by-song), it also watches the listed looks' manifests.
 A bad edit leaves the last good scene running and prints an error.
 Successful file reloads clear temporary settings but keep the live look selection until `ctl reload`.
 
@@ -113,7 +114,7 @@ To draw something new, see [Make your own look](docs/looks.md), the [format](doc
 
 Song memory is off by default.
 It lets a custom look [build up to a drop](docs/look-format.md#sound) on a later play.
-The bundled looks don't use it.
+The bundled looks don't read `uDrop`.
 
 **This keeps a private listening history on disk.**
 Otorama stores up to 500 maps of 64 KiB each in `$XDG_CACHE_HOME/otorama/songs` (normally `~/.cache/otorama/songs`).
@@ -143,3 +144,24 @@ When the cache fills, the least recently used map goes first.
 
 To stop remembering, remove `[songs]` and its settings.
 To forget all songs, stop Otorama and delete the `songs` folder.
+
+### Choose looks by song
+
+Set a default `look` in the scene.
+In the same `[songs]` table, list 2 to 16 existing looks from calm to loud:
+
+```toml
+[songs]
+player = "spotify"
+looks = ["ink", "koi", "corona"]
+```
+
+When a different song starts, Otorama checks the opening sound against its saved map.
+The map's energy score picks a look from the list, so turning up the volume won't change the choice.
+The current look stays on a first listen, repeat, seek or mid-song start.
+It also stays if the sound doesn't match or the new look isn't ready in the first two seconds.
+
+Only screens using the default `look` switch automatically.
+Screens named in `outputs` keep their looks, and automatic switches preserve `ctl set` and `ctl delay`.
+Use `ctl look NAME` to take over all selected screens and `ctl reload` to return to the scene.
+Omit `looks` to remember drops without switching.

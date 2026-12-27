@@ -121,6 +121,7 @@ pub fn Cue.value(c: Cue, now: u64, lead: u64) -> f32 {
 pub struct Energy {
     pub start: u64 = 0
     pub count: u64 = 0
+    pub select: bool = false
     pub power: [[f32; 4]; 40] = [[0.0; 4]; 40]
 }
 
