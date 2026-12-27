@@ -52,7 +52,12 @@ There is no HDR fallback.
 Hyprland reports window destinations, not exact visible bounds.
 Give looks estimated positions and conservative coverage during animations.
 Only settled tiles can reach full coverage. Floating windows can move between polls.
-Other compositors and stale data give zero windows.
+Report zero windows to looks on other compositors or when the data is stale.
+
+With [calm](README.md#dim-the-picture-behind-windows) enabled, dim and cap each screen while any visible Hyprland window overlaps it.
+Use the same window reports as the look, regardless of focus, and keep the last valid decision if reports stop.
+Apply opacity to the final color and shade after the look crossfade.
+Window changes never wake a resting picture.
 
 ## Live changes and locking
 

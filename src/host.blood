@@ -19,7 +19,10 @@ priv struct Pane {
     playing: bool = false
     mode: Mode = Mode {}
     period: u64
-    interval: u64
+    interval: u64 = 0
+    occupied: bool = false
+    level: f32 = 1.0
+    picture: u64 = 0
     last: u64 = 0
     dirty: bool = true
     due: u64 = 0
@@ -91,22 +94,17 @@ priv fn reconcile(mut h: Host, switch: Option<Switch>) needs { Wl, otorama.rende
         let p = layout(screen.mode)
         let refresh = screen.mode.refresh.to_u64()
         let period = if refresh == 0 { 16_666_667 } else { 1_000_000_000_000 / refresh }
-        let interval = if h.scene.max_fps is .Some(fps) {
-            let rate = if refresh == 0 { 60_000 } else { refresh }
-            let limit = fps * 1010
-            period * ((rate + limit - 1) / limit)
-        } else { period }
         let pane = for i in 0..old.len() {
             if old[i].output == screen.id && !old[i].layer.events.read().closed {
                 break old.swap_remove(i) catch { NotFound { .. } => fail DisplayError { reason: "lost layer during layout" } }
             }
         } else {
-            Pane { output: screen.id, index, period, interval, layer: open_layer(h.display, screen.proxy, p)? }
+            Pane { output: screen.id, index, period, layer: open_layer(h.display, screen.proxy, p)? }
         }
         pane.index = index
         pane.period = period
-        pane.interval = interval
         pane.mode = screen.mode
+        if h.scene.calm.is_none() { pane.occupied = false }
         if pane.layer.placement != p {
             release_player(mut pane)
             reposition(mut pane.layer, p)
@@ -149,7 +147,8 @@ priv fn paint(mut h: Host, samples: bool) -> (u64, bool) needs { Wl, std.Unsafe,
         let cutoff = now.saturating_sub(wait)
         let (last, due) = h.analysis.activity(cutoff)
         let active = last != 0 && (last > pane.last || last + look.settle > cutoff)
-        if (!pane.playing || pane.dirty) && (active || (pane.dirty && look.keep)) && h.renderer.live.plans[pane.index].inputs & 32 != 0 &&
+        if (!pane.playing || pane.dirty) && (active || (pane.dirty && look.keep)) &&
+            (h.scene.calm.is_some() || h.renderer.live.plans[pane.index].inputs & 32 != 0) &&
             pending_windows(h.desk, now) is .Some(deadline) {
             waiting = true
             pane.due = 0
@@ -164,8 +163,7 @@ priv fn paint(mut h: Host, samples: bool) -> (u64, bool) needs { Wl, std.Unsafe,
             pane.last = cutoff
             continue
         }
-        let windows = hints(h.desk, pane.mode, now)
-        let wake = play(mut pane, h.renderer, surface, h.display, look, h.scene.album, h.analysis, h.engine, now, wait, windows, active, due) catch {
+        let wake = play(mut pane, h.renderer, surface, h.display, h.scene, h.analysis, h.engine, now, wait, h.desk, active, due) catch {
             otorama.render.Error { reason, lost, .. } => fail DisplayError { reason, look: look.path.clone(), lost }
             _ => ?
         }
@@ -444,7 +442,7 @@ priv fn drive(mut h: Host, work: Work) -> Option<Switch> needs { Platform } fail
                 next = std.num.min(due, h.retry)
                 moving = waiting || h.panes.any({ p => p.playing || (p.dirty && p.layer.callback != 0) })
             }
-            next = std.num.min(next, watch_windows(mut h.desk, mut h.poll, now, moving, h.inputs & 32 != 0)?)
+            next = std.num.min(next, watch_windows(mut h.desk, mut h.poll, now, moving, h.scene.calm.is_some() || h.inputs & 32 != 0)?)
             if now >= h.first_frame {
                 h.first_frame = std.u64.MAX
                 warn_startup(h, work)

@@ -141,6 +141,7 @@ priv fn snapshot(mut d: Desk, now: u64) fails { std.json.Bad } {
     let docs = std.json.Cursor.new(d.bytes[0..d.used])
     let .Some(screens) = docs.next_doc()? else { return }
     let monitors = screens.decode<Vec<Monitor>>()?
+    if monitors.is_empty() { return }
     let clients = if d.clients {
         let .Some(list) = docs.next_doc()? else { return }
         list.decode<Vec<Client>>()?
@@ -202,11 +203,14 @@ priv fn receive_windows(mut d: Desk, mut poll: std.sys.Poller, token: std.sys.To
         if n <= 0 { disconnect_window(mut d.events, mut poll)? }
         else {
             let text = std.text.from_utf8_slice(bytes[0..n.to_u64()]) ?? ""
-            if text.contains("window") || text.contains("workspace") || text.contains("special") || text.contains("fullscreen") {
+            for line in text.lines() {
+                if line.starts_with("windowtitle>>") || line.starts_with("windowtitlev2>>") { continue }
+                if !line.contains("window") && !line.contains("workspace") && !line.contains("special") && !line.contains("fullscreen") { continue }
                 d.quiet = now
                 if !d.clients { return }
                 d.next = 0
                 d.rapid = now + 150000000
+                break
             }
         }
         return
@@ -235,9 +239,9 @@ priv fn receive_windows(mut d: Desk, mut poll: std.sys.Poller, token: std.sys.To
 @derive(Copy)
 priv struct Rect { id: u32, rank: f32, focus: f32, opacity: f32, box: [f32; 4] }
 
-priv fn hints(d: Desk, mode: Mode, now: u64) -> otorama.render.Windows {
+priv fn hints(d: Desk, mode: Mode, now: u64) -> Option<otorama.render.Windows> {
+    if !d.clients || d.stamp == 0 || now.saturating_sub(d.stamp) > 250000000 { return .None }
     let out = otorama.render.Windows {}
-    if d.stamp == 0 || now.saturating_sub(d.stamp) > 250000000 { return out }
     let w = if mode.logical_width > 0 { mode.logical_width } else { mode.width / mode.scale }
     let h = if mode.logical_height > 0 { mode.logical_height } else { mode.height / mode.scale }
     let chosen: Vec<Rect> = []
@@ -266,5 +270,5 @@ priv fn hints(d: Desk, mode: Mode, now: u64) -> otorama.render.Windows {
         out.info[i * 3 + 1] = chosen[i].opacity
         out.info[i * 3 + 2] = chosen[i].focus
     }
-    out
+    .Some(move out)
 }

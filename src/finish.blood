@@ -45,6 +45,7 @@ priv fn grade(light: str) -> str {
     layout(binding=2) uniform sampler2D previous;
     layout(location=0) uniform float gain;
     layout(location=1) uniform float weight;
+    layout(location=2) uniform float opacity;
     out vec4 color;
     float noise(uvec2 p) {
         uint n = p.x * 1973u + p.y * 9277u;
@@ -64,8 +65,9 @@ priv fn grade(light: str) -> str {
         return vec4(enc(c) + (m > 0. ? grain/255. : 0.),layer.a);
     }
     void main() {
-        color = finish();
-        if (weight < 1.) color = mix(texture(previous,uv),clamp(color,0.,1.),weight);
+        color = clamp(finish(),0.,1.);
+        if (weight < 1.) color = mix(texture(previous,uv),color,weight);
+        color *= opacity;
     }
     """
 }

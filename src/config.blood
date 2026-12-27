@@ -2,10 +2,14 @@ namespace otorama.config
 
 pub struct Error { pub message: str }
 
+@derive(Copy, Eq)
+pub struct Calm { pub max_fps: u64, pub opacity: f32 }
+
 pub struct Scene {
     pub album: [f32; 15] = [0.0; 15]
     pub target: str = ""
     pub max_fps: Option<u64> = .None
+    pub calm: Option<Calm> = .None
     pub player: str = ""
     pub rotation: Vec<str> = []
     pub selected: str = ""
@@ -113,7 +117,8 @@ pub fn Scene.set(mut s: Scene, name: str, param: str, value: str) fails { Error 
 }
 
 pub fn Scene.inherit(mut s: Scene, old: Scene) -> bool {
-    if s.target != old.target || s.max_fps != old.max_fps || s.player != old.player || s.rotation != old.rotation ||
+    if s.target != old.target || s.max_fps != old.max_fps || s.calm != old.calm ||
+        s.player != old.player || s.rotation != old.rotation ||
         s.album != old.album || s.light != old.light || s.outputs.len() != old.outputs.len() { return false }
     for a in old.adjustments {
         let .Some(i) = s.looks.find_index({ look => look.id == a.look }) else { continue }
@@ -322,6 +327,19 @@ priv fn selector(src: Source, key: str, value: toml.Value, choice: str) -> str f
     fail src.error(key, "expected a look folder name")
 }
 
+priv fn calm(src: Source, value: toml.Value) -> Calm fails { Error } {
+    let .Table { entries } = value else { fail src.error("calm", "expected a table with max_fps and opacity") }
+    for e in entries {
+        if e.key != "max_fps" && e.key != "opacity" { fail src.error("calm.${e.key}", "unknown calm setting") }
+    }
+    let fps = value.get("max_fps") ?? fail src.error("calm", "missing max_fps")
+    let opacity = value.get("opacity") ?? fail src.error("calm", "missing opacity")
+    Calm {
+        max_fps: checked(src, "calm.max_fps", fps, 30, 240)?.to_u64()
+        opacity: factor(src, "calm.opacity", opacity)?
+    }
+}
+
 priv fn Scene.songs(mut s: Scene, src: Source, value: toml.Value) fails { Error } {
     let .Table { entries } = value else { fail src.error("songs", "expected a table with player") }
     for e in entries {
@@ -380,6 +398,7 @@ pub fn Watch.load(mut w: Watch, lib: Library, choice: str, selected: str) -> Sce
             match e.key {
                 "colors" | "palette" | "params" => continue
                 "max_fps" => scene.max_fps = .Some(checked(src, e.key, e.value, 30, 240)?.to_u64())
+                "calm" => scene.calm = .Some(calm(src, e.value)?)
                 "songs" => scene.songs(src, e.value)?
                 "target" => {
                     let .Str { v } = e.value else { fail src.error("target", "expected a sink name or \"\"") }

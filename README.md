@@ -96,6 +96,26 @@ For example, `max_fps = 60` on a 144 Hz screen gives 48 fps, one picture every t
 The first picture, edits and the clear at rest can come early.
 The cap leaves playback, speaker delay and the look's [fixed steps](docs/look-format.md#clocks) unchanged.
 
+### Dim the picture behind windows
+
+On Hyprland, add this to the end of your scene to dim the picture and limit its frame rate while you work:
+
+```toml
+[calm]
+max_fps = 30
+opacity = 0.5
+```
+
+Each screen dims when a visible window overlaps it, even if you focus another screen.
+The picture returns to full strength and its usual rate when the last window leaves.
+At `0.5`, the light and shade fade to half strength in half a second.
+A resting picture stays as it is until sound or an edit wakes it.
+
+Both settings are required.
+Use a whole number from 30 to 240 for `max_fps` and a number above 0 through 1 for `opacity`.
+The lower of the two [frame limits](#limit-the-frame-rate) applies if you also set `max_fps` at the top of the file.
+Remove `[calm]` and its settings to turn it off.
+
 ## Match the picture to playback
 
 Omit `target` to follow the default sink, or set `target = "example.sink"` to wait for one exact PipeWire node.

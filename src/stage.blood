@@ -314,7 +314,7 @@ priv fn issue(mut s: Stage, p: otorama.config.Pass, index: u64) needs { Gl } {
     for pair in p.swap { s.images.swap(pair[0], pair[1]) }
 }
 
-priv fn finish(mut s: Stage, plan: Plan, gain: f32) needs { Gl } {
+pub fn Stage.finish(mut s: Stage, plan: Plan, gain: f32, opacity: f32) needs { Gl } {
     if !s.bloom.is_empty() {
         Gl.disable(0x0BE2)
         Gl.use_program(plan.down)
@@ -337,16 +337,17 @@ priv fn finish(mut s: Stage, plan: Plan, gain: f32) needs { Gl } {
         }
     }
     s.gain = gain
-    compose(s, plan, s.output)
+    compose(s, plan, s.output, opacity)
 }
 
-priv fn compose(s: Stage, plan: Plan, output: Image) needs { Gl } {
+priv fn compose(s: Stage, plan: Plan, output: Image, opacity: f32) needs { Gl } {
     Gl.disable(0x0B71)
     Gl.disable(0x0BE2)
     target(output)
     Gl.use_program(plan.grade)
     Gl.scalar(0, s.gain)
     Gl.scalar(1, s.weight)
+    Gl.scalar(2, opacity)
     bind_texture(s.images[s.main], 0)
     if !s.bloom.is_empty() { bind_texture(s.bloom[0], 1) }
     if s.previous.id != 0 { bind_texture(s.previous, 2) }
@@ -358,7 +359,7 @@ pub fn Stage.snapshot(mut s: Stage, old: Stage, plan: Plan) needs { Gl } fails {
     let temporary: u64 = 0
     allocate(mut s.previous, false, [], mut temporary)?
     framebuffer(mut s.previous)?
-    compose(old, plan, s.previous)
+    compose(old, plan, s.previous, 1.0)
     check_gl("switch")?
     s.weight = 0.0
 }
@@ -373,13 +374,13 @@ pub fn Stage.fade(mut s: Stage, now: u64) needs { Gl } {
     if t >= 1.0 { destroy(std.mem.replace(mut s.previous, Image { w: 0, h: 0 })) }
 }
 
-pub fn Stage.still(mut s: Stage, plan: Plan, keep: bool) needs { Gl } {
+pub fn Stage.still(mut s: Stage, plan: Plan, keep: bool, opacity: f32) needs { Gl } {
     if !keep {
         target(s.images[s.main])
         Gl.clear(0x4000)
         s.gain = -1.0
     }
-    compose(s, plan, s.output)
+    compose(s, plan, s.output, opacity)
 }
 
 priv fn upload(im: Image, values: [f32]) needs { Gl } {
@@ -469,5 +470,4 @@ pub fn Renderer.run(
         }
         issue(mut s, p, i)
     }
-    if phase == .Draw { finish(mut s, plan, look.glow) }
 }

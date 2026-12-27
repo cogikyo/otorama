@@ -374,7 +374,7 @@ On an error it keeps the previous version, or fails if there isn't one.
 
 - parameter values of the same type
 - `glow`, `settle_s` and `still`
-- adding, changing or removing `max_fps` in the scene
+- adding, changing or removing `max_fps` or `[calm]` in the scene
 - shaders used only by raster passes in `draw`, if storage layouts don't change
 
 **Everything else resets it.**
@@ -430,6 +430,8 @@ Sample zero starts the hop grid, even when a preview starts mid-song.
 On the desktop the picture interval is `n` physical refreshes, one by default.
 With a [scene limit](../README.md#limit-the-frame-rate), `n` is the smallest positive integer for which `refresh_hz / n ≤ 1.01 × max_fps`.
 For example, 60 fps on a 144 Hz screen gives `n = 3` and 48 fps.
+With [calm](../README.md#dim-the-picture-behind-windows), the lower limit applies on screens with at least one visible window.
+The new interval starts at the next picture, after any intervening steps.
 The studio uses its own frame rate.
 
 Otorama waits for the previous Wayland frame callback before drawing again.
@@ -511,6 +513,8 @@ With no fresh hop they hold the last one for a block plus 8 ms, then go silent.
 The desktop estimates rectangles at t, easing toward changed bounds over 150 ms.
 It takes the new bounds immediately if the last report was stale, the window was invisible or the bounds changed at most 50 ms ago.
 For age in milliseconds since the last change, coverage is `clamp((age - 300) / 80, 0.05, cap)` with `cap` 0.4 for floating windows and 1 otherwise.
+If Hyprland window data goes missing or stale, `[calm]` keeps the last valid decision for each screen even though `uCount` falls to zero.
+Until the first valid report the picture stays at full strength and its usual rate.
 
 The studio interpolates bounds and opacity at S with smoothstep and holds the last key without expiry.
 It uses `--cover` for album colors if supplied, otherwise the timeline's `album` array or the default colors.
@@ -532,6 +536,10 @@ The dither is stationary.
 `"srgb"` samples the encoded light and shade directly, with the same upscale.
 Color and shade are clamped separately to RGBA8.
 When switching looks with a picture on screen, the desktop fades from a snapshot of that picture over 280 ms with smoothstep.
+The desktop takes the snapshot at full strength, then multiplies all four channels by the screen's opacity after the crossfade.
+The first picture starts at the target opacity.
+Later pictures move toward the target by at most 1 per second, even across look switches.
+The studio ignores `[calm]`.
 
 ### Rest
 

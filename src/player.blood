@@ -125,14 +125,31 @@ priv fn deadline(pane: Pane, plan: otorama.render.Plan, hz: u64, lead: u64) -> u
     pane.due
 }
 
+priv fn pace(mut pane: Pane, scene: otorama.config.Scene, now: u64) {
+    let cap = scene.max_fps
+    let target: f32 = 1.0
+    if pane.occupied && scene.calm is .Some(calm) {
+        cap = .Some(std.num.min(cap ?? calm.max_fps, calm.max_fps))
+        target = calm.opacity
+    }
+    pane.interval = if cap is .Some(fps) {
+        let rate = if pane.mode.refresh == 0 { 60_000 } else { pane.mode.refresh.to_u64() }
+        let limit = fps * 1010
+        pane.period * ((rate + limit - 1) / limit)
+    } else { pane.period }
+    let delta = if pane.picture == 0 { 1.0 } else { seconds(now.saturating_sub(pane.picture)) }
+    pane.level = std.f32.clamp(target, pane.level - delta, pane.level + delta)
+    pane.picture = now
+}
+
 priv fn play(
     mut pane: Pane, r: otorama.render.Renderer, surface: otorama.render.Surface, display: Display,
-    look: otorama.config.Look, album: [f32],
-    analysis: otorama.spectrum.Analysis, engine: otorama.spectrum.Engine,
-    now: u64, lead: u64, windows: otorama.render.Windows, active: bool, next: u64,
+    scene: otorama.config.Scene, analysis: otorama.spectrum.Analysis, engine: otorama.spectrum.Engine,
+    now: u64, lead: u64, desk: Desk, active: bool, next: u64,
 ) -> u64 needs { Wl, std.Unsafe, otorama.render.Egl, otorama.render.Gl } fails { DisplayError, otorama.render.Error } {
     let cutoff = now.saturating_sub(lead)
     let index = pane.index
+    let look = scene.looks[index]
     let plan = r.live.plans[index]
     if pane.player.is_none() {
         let place = pane.layer.placement
@@ -156,17 +173,26 @@ priv fn play(
     otorama.render.bind(r.display, surface.handle, r.context)?
     let .Some(player) = pane.player.take() else { return pane.due }
     errdefer otorama.render.Stage.close(move player.stage)
+    let windows = otorama.render.Windows {}
+    if (plan.inputs & 32 != 0 || (!between && scene.calm.is_some())) && hints(desk, pane.mode, now) is .Some(report) {
+        windows = move report
+        if scene.calm.is_some() { pane.occupied = windows.count > 0 }
+    }
     if between {
-        steps(mut player, r, index, look, album, analysis, cutoff, lead, windows)
+        steps(mut player, r, index, look, scene.album, analysis, cutoff, lead, windows)
         otorama.render.flush()?
         pane.player = .Some(move player)
         return deadline(pane, plan, look.hz, lead)
     }
+    let previous = pane.interval
+    pace(mut pane, scene, now)
     player.stage.fade(now)
     if !active && (!look.keep || !pane.dirty) {
-        player.stage.still(plan, look.keep)
+        player.stage.still(plan, look.keep, pane.level)
     } else {
-        draw(mut player, r, index, look, album, analysis, engine, now, lead, windows, active, pane.playing, pane.interval, pane.last)
+        let interval = if pane.playing { previous } else { pane.interval }
+        draw(mut player, r, index, look, scene.album, analysis, engine, now, lead, windows, active, pane.playing, interval, pane.last)
+        player.stage.finish(plan, look.glow, pane.level)
     }
     if active || player.stage.fading() {
         request_frame(mut pane.layer, display)?
