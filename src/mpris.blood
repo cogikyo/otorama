@@ -1,0 +1,180 @@
+namespace otorama.songs
+
+priv extern service Bus {
+    fn open(mut bus: u64) -> i32 = "sd_bus_open_user"
+    fn close(bus: u64) -> u64 = "sd_bus_close_unref"
+    fn watch(bus: u64, slot: u64, rule: std.ffi.CStr, callback: u64, install: u64, data: u64) -> i32 = "sd_bus_add_match_async"
+    fn fd(bus: u64) -> i32 = "sd_bus_get_fd"
+    fn events(bus: u64) -> i32 = "sd_bus_get_events"
+    fn timeout(bus: u64, mut us: u64) -> i32 = "sd_bus_get_timeout"
+    fn process(bus: u64, mut message: u64) -> i32 = "sd_bus_process"
+    fn request(bus: u64, mut message: u64, name: std.ffi.CStr, path: std.ffi.CStr, interface: std.ffi.CStr, method: std.ffi.CStr) -> i32 = "sd_bus_message_new_method_call"
+    fn activate(m: u64, enabled: i32) -> i32 = "sd_bus_message_set_auto_start"
+    fn append(m: u64, ty: u8, text: std.ffi.CStr) -> i32 = "sd_bus_message_append_basic"
+    fn send(bus: u64, m: u64, mut cookie: u64) -> i32 = "sd_bus_send"
+    fn unref(m: u64) -> u64 = "sd_bus_message_unref"
+    fn reply(m: u64, mut cookie: u64) -> i32 = "sd_bus_message_get_reply_cookie"
+    fn signal(m: u64, interface: std.ffi.CStr, member: std.ffi.CStr) -> i32 = "sd_bus_message_is_signal"
+    fn verify(m: u64, ty: u8, signature: std.ffi.CStr) -> i32 = "sd_bus_message_verify_type"
+    fn enter(m: u64, ty: u8, signature: std.ffi.CStr) -> i32 = "sd_bus_message_enter_container"
+    fn exit(m: u64) -> i32 = "sd_bus_message_exit_container"
+    fn read(m: u64, ty: u8, mut value: u64) -> i32 = "sd_bus_message_read_basic"
+    fn skip(m: u64, signature: std.ffi.CStr) -> i32 = "sd_bus_message_skip"
+}
+
+priv fn subscribe(bus: u64, player: str) -> bool needs { Bus } {
+    let name = "org.mpris.MediaPlayer2.$player"
+    let path = "type='signal',sender='$name',path='/org/mpris/MediaPlayer2'"
+    provide { std.mem.Arena } {
+        for rule in [
+            "type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='$name'",
+            "$path,interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',arg0='org.mpris.MediaPlayer2.Player'",
+            "$path,interface='org.mpris.MediaPlayer2.Player',member='Seeked'",
+        ] {
+            let text = std.ffi.CStr.from_str(rule) ?? return false
+            if Bus.watch(bus, 0, text, 0, 0, 0) < 0 { return false }
+        }
+    }
+    true
+}
+
+priv fn request(bus: u64, player: str) -> u64 needs { Bus } {
+    let m: u64 = 0
+    provide { std.mem.Arena } {
+        let name = std.ffi.CStr.from_str("org.mpris.MediaPlayer2.$player") ?? return 0
+        if Bus.request(bus, mut m, name, c"/org/mpris/MediaPlayer2", c"org.freedesktop.DBus.Properties", c"GetAll") < 0 { return 0 }
+    }
+    defer { let _ = Bus.unref(m) }
+    let cookie: u64 = 0
+    if Bus.activate(m, 0) < 0 || Bus.append(m, 's', c"org.mpris.MediaPlayer2.Player") < 0 ||
+        Bus.send(bus, m, mut cookie) < 0 { return 0 }
+    cookie
+}
+
+@derive(Copy)
+priv struct Invalid {}
+
+priv fn string(m: u64, ty: u8) -> str needs { Bus, std.Unsafe } fails { Invalid } {
+    let ptr: u64 = 0
+    if Bus.read(m, ty, mut ptr) != 1 || ptr == 0 { fail Invalid {} }
+    let text = std.ffi.Ptr.from_raw<u8>(ptr)
+    let bytes = std.bytes.Bytes.new()
+    for i in 0..8192 {
+        let c = text.read_at(i)
+        if c == 0 { return bytes.to_str() ?? fail Invalid {} }
+        bytes.push_byte(c)
+    }
+    fail Invalid {}
+}
+
+priv fn field(m: u64, ty: u8, signature: std.ffi.CStr) -> str needs { Bus, std.Unsafe } fails { Invalid } {
+    if Bus.enter(m, 'v', signature) != 1 { fail Invalid {} }
+    let text = string(m, ty)?
+    if Bus.exit(m) != 1 { fail Invalid {} }
+    text
+}
+
+priv fn time_ns(m: u64) -> u64 needs { Bus } fails { Invalid } {
+    let us: u64 = 0
+    let unsigned = Bus.verify(m, 'v', c"t") > 0
+    if Bus.enter(m, 'v', if unsigned { c"t" } else { c"x" }) != 1 ||
+        Bus.read(m, if unsigned { 't' } else { 'x' }, mut us) != 1 || Bus.exit(m) != 1 { fail Invalid {} }
+    us.saturating_mul(1000)
+}
+
+priv fn artists(m: u64) -> str needs { Bus, std.Unsafe } fails { Invalid } {
+    if Bus.enter(m, 'v', c"as") != 1 || Bus.enter(m, 'a', c"s") != 1 { fail Invalid {} }
+    let names = ""
+    while Bus.exit(m) != 1 {
+        if names.len() > 8192 { fail Invalid {} }
+        names.push(string(m, 's')?)
+        names.push("\0")
+    }
+    if Bus.exit(m) != 1 { fail Invalid {} }
+    names
+}
+
+priv struct Track {
+    key: str = ""
+    id: str = ""
+    length: u64 = 0
+    position: u64 = std.u64.MAX
+    status: str = ""
+}
+
+priv fn metadata(mut track: Track, m: u64, player: str) needs { Bus, std.Unsafe } fails { Invalid } {
+    if Bus.enter(m, 'v', c"a{sv}") != 1 || Bus.enter(m, 'a', c"{sv}") != 1 { fail Invalid {} }
+    let title = ""
+    let artist = ""
+    let album = ""
+    let url = ""
+    while Bus.enter(m, 'e', c"sv") == 1 {
+        match string(m, 's')? {
+            "mpris:trackid" => track.id = if Bus.verify(m, 'v', c"s") > 0 { field(m, 's', c"s")? } else { field(m, 'o', c"o")? }
+            "mpris:length" => track.length = time_ns(m)?
+            "xesam:title" => title = field(m, 's', c"s")?
+            "xesam:artist" => artist = artists(m)?
+            "xesam:album" => album = field(m, 's', c"s")?
+            "xesam:url" => url = field(m, 's', c"s")?
+            _ => if Bus.skip(m, c"v") < 0 { fail Invalid {} }
+        }
+        if Bus.exit(m) != 1 { fail Invalid {} }
+    }
+    if Bus.exit(m) != 1 || Bus.exit(m) != 1 { fail Invalid {} }
+    if track.length < 60_000_000_000 || track.length > 1_200_000_000_000 || (url.is_empty() && title.is_empty()) { return }
+    let bytes = std.bytes.Bytes.new()
+    for part in [player.clone(), url, title, artist, album] {
+        bytes.push_u64_le(part.len())
+        bytes.push_str(part)
+    }
+    bytes.push_u64_le(track.length)
+    track.key = std.enc.hex_32(std.hash.blake3(bytes))
+}
+
+priv fn snapshot(m: u64, player: str) -> Track needs { Bus, std.Unsafe } fails { Invalid } {
+    let track = Track {}
+    if Bus.enter(m, 'a', c"{sv}") != 1 { fail Invalid {} }
+    while Bus.enter(m, 'e', c"sv") == 1 {
+        match string(m, 's')? {
+            "PlaybackStatus" => track.status = field(m, 's', c"s")?
+            "Metadata" => metadata(mut track, m, player)?
+            "Position" => track.position = time_ns(m)?
+            "Rate" => {
+                let bits: u64 = 0
+                if Bus.enter(m, 'v', c"d") != 1 || Bus.read(m, 'd', mut bits) != 1 || Bus.exit(m) != 1 ||
+                    std.f64.from_bits(bits) != 1.0 { fail Invalid {} }
+            }
+            _ => if Bus.skip(m, c"v") < 0 { fail Invalid {} }
+        }
+        if Bus.exit(m) != 1 { fail Invalid {} }
+    }
+    if Bus.exit(m) != 1 { fail Invalid {} }
+    track
+}
+
+@derive(Copy)
+priv enum Change { Ignore, Refresh, Interrupted }
+
+priv fn changed(m: u64) -> Change needs { Bus, std.Unsafe } fails { Invalid } {
+    if string(m, 's')? != "org.mpris.MediaPlayer2.Player" || Bus.enter(m, 'a', c"{sv}") != 1 { return .Ignore }
+    let result: Change = .Ignore
+    while Bus.enter(m, 'e', c"sv") == 1 {
+        let key = string(m, 's')?
+        if key == "PlaybackStatus" {
+            if field(m, 's', c"s")? == "Paused" { return .Interrupted }
+            result = .Refresh
+        } else {
+            if key == "Metadata" || key == "Rate" { result = .Refresh }
+            if Bus.skip(m, c"v") < 0 { fail Invalid {} }
+        }
+        if Bus.exit(m) != 1 { fail Invalid {} }
+    }
+    if Bus.exit(m) != 1 || Bus.enter(m, 'a', c"s") != 1 { fail Invalid {} }
+    while Bus.exit(m) != 1 {
+        match string(m, 's')? {
+            "Metadata" | "PlaybackStatus" | "Rate" => return .Refresh
+            _ => ()
+        }
+    }
+    result
+}

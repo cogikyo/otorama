@@ -455,6 +455,7 @@ pub fn Renderer.run(
                 .Ahead => Gl.scalar(loc, audio.ahead)
                 .NowRow => Gl.scalar(loc, audio.now_row)
                 .Build => Gl.scalar(loc, audio.build)
+                .Drop => Gl.scalar(loc, audio.drop)
                 .Hit => Gl.scalar(loc, audio.hit)
                 .Count => Gl.int_uniform(loc, windows.count)
                 .Windows => Gl.quads(loc, slot.count, windows.boxes)

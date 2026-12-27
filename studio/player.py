@@ -9,12 +9,13 @@ from signals import Signals
 
 
 class Player:
-    def __init__(self, m, finish, desktop, start, pcm, lead, fps):
+    def __init__(self, m, finish, desktop, start, pcm, lead, fps, drop=None):
         self.m, self.finish, self.desktop = m, finish, desktop
         self.ctx = desktop.ctx
         self.start, self.fps, self.hz = start, fps, m.hz
         self.anchor = self.step = self.next_tick = 0
         self.audio = Signals(pcm, start, lead, fps)
+        self.drop = drop
         self.last = start - 1
         self.loud = None
         self.rest = False
@@ -25,8 +26,10 @@ class Player:
     def snapshot(self, phase, sample, dt):
         self.audio.read(sample, phase, dt)
         self.desktop.at(sample / RATE)
+        until = self.drop - sample / RATE if self.drop is not None else 0
         self.passes.values = {
             **self.audio.values,
+            "uDrop": 1 - until / 8 if 0 < until < 8 else 0.0,
             "uTime": (sample - self.start) / RATE,
             "uDt": dt,
             "uStep": max(0, self.step - 1),

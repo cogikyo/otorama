@@ -1,4 +1,4 @@
-uniform float uTime, uDt, uLead, uAhead, uNowRow, uBuild;
+uniform float uTime, uDt, uLead, uAhead, uNowRow, uBuild, uDrop;
 uniform int uStep, uKind, uCount;
 uniform vec2 uSize;
 uniform vec4 uWindows[16];

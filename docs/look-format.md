@@ -262,6 +262,7 @@ Red is left and green is right. Low frequencies are at the left of the texture.
 | `uDetail`       | 96×1 RG      | −150 to 64 | Speaker-time dB, 30 Hz to 8 kHz, `draw` only     |
 | `float uHit`    |              | 0 to 1     | Sudden sounds, fading over 120 ms, `draw` only   |
 | `float uBuild`  |              | −1 to 1    | Above 0 as the music swells, below as it falls   |
+| `float uDrop`   |              | 0 to 1     | Eight-second lead-in to a remembered drop        |
 | `float uNowRow` |              | 0 to 255   | The `uHistory` row playing on the speakers now   |
 
 **`heard(float pitch, float age)`** returns a `vec4` from `uHistory`.
@@ -283,6 +284,13 @@ If your look needs to know which, test `uLead` and never `uAhead`.
 
 **`uDetail` and `uHit`** are for motion in full detail.
 [`bars`](../examples/looks/bars/) runs its own springs on `uDetail` in a `draw` compute pass, once per frame.
+
+**`uDrop`** rises linearly from 0 to 1 over the eight seconds before a remembered drop, then resets to 0 at the drop.
+Every pass gets the value at speaker time.
+It stays at 0 if [song memory](../README.md#remember-drops) is off, the song is unknown or the sound doesn't match.
+A match that arrives during the ramp skips that drop.
+This input never wakes a resting look.
+Try `--drop 12` in the [studio](../studio/README.md) to preview a ramp from seconds 4 to 12.
 
 ### Windows
 

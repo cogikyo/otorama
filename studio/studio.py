@@ -235,7 +235,9 @@ def render(args):
 
     def player(fps):
         ctx.enable_only(0)
-        return Player(manifest, Finish(ctx, manifest), desktop, start, pcm, ahead, fps)
+        return Player(
+            manifest, Finish(ctx, manifest), desktop, start, pcm, ahead, fps, args.drop
+        )
 
     out = args.out
     fps = 60 if args.paced else args.fps
@@ -260,6 +262,8 @@ def render(args):
         "simulation_hz": manifest.hz,
         "mockups": mockups,
     }
+    if args.drop is not None:
+        result["drop"] = args.drop
     if not args.paced:
         result.update(movie(player(fps), out, frames, pcm[start:end], tail))
     if not args.video_only:
@@ -314,6 +318,9 @@ def main():
     p.add_argument("--start", type=float, default=0, metavar="S")
     p.add_argument("--length", type=float, metavar="S")
     p.add_argument(
+        "--drop", type=float, metavar="SECONDS", help="preview a drop at this song time"
+    )
+    p.add_argument(
         "--ahead",
         type=float,
         default=0,
@@ -350,6 +357,8 @@ def main():
         p.error("use even positive dimensions and a positive fps")
     if not 0 <= args.ahead <= 750:
         p.error("use 0 to 750 ms ahead")
+    if args.drop is not None and (not math.isfinite(args.drop) or args.drop < 0):
+        p.error("use a nonnegative song time in seconds for --drop")
     if any(not math.isfinite(x) or x < 0 for x in (args.start, args.tail)) or (
         args.length is not None and (not math.isfinite(args.length) or args.length <= 0)
     ):

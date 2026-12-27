@@ -28,6 +28,8 @@ For a single clip, give a look name or a path to a folder with `look.toml`:
 
 - `--tail 3` adds three seconds of silence to check how the look comes to rest.
 - `--ahead 381` lets the look hear 381 ms ahead of playback (default 0, maximum 750).
+- `--drop 12` previews [uDrop](../docs/look-format.md#sound) at 12 seconds into the song, independent of `--start`.
+  - The studio assumes a known drop and never reads or writes song memory.
 - `--windows empty` removes the moving windows. `--no-mockups` hides them but keeps their positions.
 - `--wallpaper light` replaces the dark background. You can also give an image path.
 - `--cover art.jpg` takes five [album colors](../docs/look-format.md#album-colors) from an image, darkest first.

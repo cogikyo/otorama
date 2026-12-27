@@ -1,0 +1,218 @@
+namespace otorama.songs
+
+pub extern service Link {
+    fn pair(domain: i32, kind: i32, protocol: i32, @ptr mut ends: [i32]) -> i32 = "socketpair"
+    fn start(mut thread: u64, attr: u64, entry: std.ffi.CFn<fn(u64) -> u64>, data: u64) -> i32 = "pthread_create"
+    fn detach(thread: u64) -> i32 = "pthread_detach"
+    @c_symbol("otorama_songs")
+    fn worker() -> std.ffi.CFn<fn(u64) -> u64>
+    fn push(fd: i32, block: otorama.spectrum.Energy, size: u64, flags: i32) -> i64 = "send"
+    fn read(fd: i32, mut block: otorama.spectrum.Energy, size: u64, flags: i32) -> i64 = "recv"
+    fn notify(fd: i32, cue: otorama.spectrum.Cue, size: u64, flags: i32) -> i64 = "send"
+    fn receive(fd: i32, mut cue: otorama.spectrum.Cue, size: u64, flags: i32) -> i64 = "recv"
+}
+
+priv const NO_SIGNAL: i32 = 0x4000
+
+pub linear struct Client {
+    priv fd: std.os.Fd
+    priv cursor: u64 = 0
+    priv end: u64 = 0
+}
+
+priv fn Client.close(move c: Client) needs { std.os.Libc } {
+    let Client { fd, .. } = move c
+    std.os.close_quiet(move fd)
+}
+
+pub fn close(move client: Option<Client>) needs { std.os.Libc } {
+    if move client is .Some(c) { Client.close(move c) }
+}
+
+pub fn open(player: str) -> Option<Client> needs { Link, std.os.Libc } {
+    let ends: [i32; 2] = [0; 2]
+    if Link.pair(std.os.AF_UNIX, 5 | std.os.SOCK_NONBLOCK | std.os.SOCK_CLOEXEC, 0, mut ends) != 0 { return .None }
+    let fd = std.os.from_raw(ends[0])
+    let thread: u64 = 0
+    if (std.os.send(fd, player) ?? 0) != player.len() ||
+        Link.start(mut thread, 0, Link.worker(), ends[1].to_u64()) != 0 {
+        std.os.close_quiet(move fd)
+        std.os.close_quiet(std.os.from_raw(ends[1]))
+        return .None
+    }
+    let _ = Link.detach(thread)
+    .Some(Client { fd: move fd })
+}
+
+pub fn update(move client: Option<Client>, mut a: otorama.spectrum.Analysis, batch: otorama.capture.Batch, frames: u64)
+    -> Option<Client> needs { Link, std.os.Libc } {
+    let .Some(c) = move client else { return .None }
+    let fd = c.fd.borrow().raw_fd()
+    let cue = otorama.spectrum.Cue {}
+    while Link.receive(fd, mut cue, std.mem.size_of<otorama.spectrum.Cue>(), 0) > 0 { a.cue = cue }
+    let size = std.mem.size_of<otorama.spectrum.Energy>()
+    let start = batch.end_ns.saturating_sub(frames * 1_000_000_000 / 48000)
+    if batch.lost != 0 || (c.end != 0 && start > c.end + 5_000_000) {
+        a.cue = otorama.spectrum.Cue {}
+        if Link.push(fd, otorama.spectrum.Energy {}, size, NO_SIGNAL) < 0 {
+            Client.close(move c)
+            return .None
+        }
+    }
+    if frames != 0 {
+        c.end = batch.end_ns
+        let block = a.energy(mut c.cursor)
+        if block.count != 0 && Link.push(fd, block, size, NO_SIGNAL) < 0 {
+            a.cue = otorama.spectrum.Cue {}
+            Client.close(move c)
+            return .None
+        }
+    }
+    .Some(move c)
+}
+
+@c_fn("otorama_songs")
+pub fn worker(data: u64) -> u64 {
+    provide { std.sys.Host, std.os.Libc, std.Unsafe, Link, Bus } {
+        let fd = std.os.from_raw(data.to_i32())
+        defer std.os.close_quiet(move fd)
+        let bytes: [u8; 255] = [0; 255]
+        let n = std.os.recv(fd, mut bytes) ?? return 0
+        let player = std.text.from_utf8_slice(bytes[..n]) ?? return 0
+        if std.sys.Env.var("DBUS_SESSION_BUS_ADDRESS") is .Some(address) &&
+            (!address.starts_with("unix:") || address.contains(";")) { return 0 }
+        let bus: u64 = 0
+        if Bus.open(mut bus) < 0 { return 0 }
+        defer { let _ = Bus.close(bus) }
+        if subscribe(bus, player) { watch(data.to_i32(), bus, player) }
+        0
+    }
+}
+
+priv struct Session {
+    track: Track = Track {}
+    listen: Option<Listen> = .None
+    cookie: u64 = 0
+    next: u64 = 0
+    sent: u64 = 0
+    deadline: u64 = std.u64.MAX
+    last: otorama.spectrum.Cue = otorama.spectrum.Cue {}
+}
+
+priv fn Session.refresh(mut s: Session, move next: Track, now: u64, dir: str) needs { std.os.Libc, std.sys.Stdio } {
+    let hint = now.saturating_sub(next.position)
+    let changed = s.track.key != next.key || s.track.id != next.id
+    let playing = next.status == "Playing"
+    s.next = if playing { s.sent + 5_000_000_000 } else { std.u64.MAX }
+    let supported = playing && !next.key.is_empty() && next.position < next.length
+    if s.listen.take() is .Some(l) {
+        if !changed && supported {
+            if hint > l.hint + 150_000_000 || l.hint > hint + 150_000_000 {
+                l.recording = .None
+                if l.origin == 0 || hint > l.origin + 1_400_000_000 || l.origin > hint + 1_400_000_000 {
+                    gap(mut l)
+                    l.hint = hint
+                }
+            }
+            s.listen = .Some(move l)
+            return
+        }
+        let end = l.hint + s.track.length
+        if (next.status == "Stopped" || (changed && playing) || (playing && next.position == s.track.length)) &&
+            now >= end && now <= end + 250_000_000 && l.agreed * 5 < s.track.length * 4 &&
+            l.last + 51_000_000 >= end && move l.recording is .Some(r) && r.power.len() * HOP + 51_000_000 >= s.track.length &&
+            finish(move r) is .Some(song) {
+            save(dir, s.track.key, song) catch {
+                std.os.Errno { code } => std.sys.Stdio.eprintln("otorama: cannot write song cache (errno $code)")
+            }
+        }
+    }
+    if supported {
+        let start = s.track.status == "Stopped" || (changed && !s.track.status.is_empty())
+        let recording: Option<Recording> = if start && next.position <= 100_000_000 { .Some(Recording {}) } else { .None }
+        let saved = load(dir, next.key, next.length) ?? .None
+        s.listen = .Some(Listen { hint, saved, recording })
+    }
+    s.track = move next
+}
+
+priv fn Session.message(mut s: Session, m: u64, player: str, dir: str) needs { Bus, std.Unsafe, std.os.Libc, std.sys.Stdio } {
+    let reply: u64 = 0
+    if s.cookie != 0 && Bus.reply(m, mut reply) >= 0 && reply == s.cookie {
+        s.cookie = 0
+        s.deadline = std.u64.MAX
+        let now = std.perf.now_ns()
+        let next = snapshot(m, player) ?? Track {}
+        s.refresh(move next, s.sent + (now - s.sent) / 2, dir)
+        return
+    }
+    if Bus.signal(m, c"org.freedesktop.DBus", c"NameOwnerChanged") > 0 ||
+        Bus.signal(m, c"org.mpris.MediaPlayer2.Player", c"Seeked") > 0 {
+        s.track = Track {}
+        s.listen = .None
+    } else if Bus.signal(m, c"org.freedesktop.DBus.Properties", c"PropertiesChanged") > 0 {
+        match changed(m) ?? .Interrupted {
+            .Ignore => return
+            .Interrupted => s.listen = .None
+            .Refresh => ()
+        }
+    } else { return }
+    s.cookie = 0
+    s.deadline = std.u64.MAX
+    s.next = 0
+}
+
+priv fn watch(fd: i32, bus: u64, player: str) needs { Link, Bus, std.Unsafe, std.os.Libc, std.sys.Env, std.sys.Stdio } {
+    let dir = directory()
+    let s = Session {}
+    let poll = std.os.poll_batch(fd, std.os.POLLIN)
+    loop {
+        if poll.items[0].revents & std.os.POLLHUP != 0 { return }
+        if poll.items[0].revents & std.os.POLLIN != 0 {
+            let block = otorama.spectrum.Energy {}
+            if Link.read(fd, mut block, std.mem.size_of<otorama.spectrum.Energy>(), 0) <= 0 { return }
+            if s.listen.take() is .Some(l) {
+                push(mut l, block)
+                s.listen = .Some(move l)
+            }
+        }
+        let pending = false
+        for _ in 0..32 {
+            let m: u64 = 0
+            let rc = Bus.process(bus, mut m)
+            if rc < 0 { return }
+            if rc == 0 { pending = false; break }
+            pending = true
+            if m != 0 {
+                s.message(m, player, dir)
+                let _ = Bus.unref(m)
+            }
+        }
+        let now = std.perf.now_ns()
+        if now >= s.deadline {
+            s = Session { next: s.sent + 5_000_000_000 }
+        }
+        if !pending && now >= s.next {
+            s.cookie = request(bus, player)
+            if s.cookie == 0 { return }
+            s.sent = now
+            s.next = std.u64.MAX
+            s.deadline = now + 500_000_000
+        }
+        let cue = if s.listen is .Some(l) { cue(l) } else { otorama.spectrum.Cue {} }
+        if cue.drop != s.last.drop || cue.expires >= s.last.expires + 50_000_000 {
+            if Link.notify(fd, cue, std.mem.size_of<otorama.spectrum.Cue>(), NO_SIGNAL) < 0 { return }
+            s.last = cue
+        }
+        let us: u64 = 0
+        let events = Bus.events(bus)
+        if events < 0 || Bus.timeout(bus, mut us) < 0 { return }
+        poll.items[1] = std.os.PollFd { fd: Bus.fd(bus), events: events.to_i16(), revents: 0 }
+        let deadline = std.num.min(std.num.min(s.next, s.deadline), us.saturating_mul(1000))
+        let timeout: i32 = if pending { 0 } else if deadline == std.u64.MAX { -1 } else { std.os.remaining_ms(deadline, now) }
+        let _ = std.os.Libc.poll(mut poll, std.ffi.CNfds.from_u64(2), timeout) catch {
+            std.os.Errno { code } if code == std.os.EINTR => continue
+            std.os.Errno { .. } => return
+        }
+    }
+}

@@ -11,14 +11,15 @@ Hyprland supplies window positions and the SDR blending used for glow.
 
 On Arch Linux, these packages supply the libraries in `package.blood`:
 
-| Linker names                    | Arch package  |
-| ------------------------------- | ------------- |
-| `wayland-client`, `wayland-egl` | `wayland`     |
-| `dl`                            | `glibc`       |
-| `EGL`, `OpenGL`                 | `libglvnd`    |
-| `png16`                         | `libpng`      |
-| `pipewire-0.3`                  | `libpipewire` |
-| `atomic`                        | `libatomic`   |
+| Linker names                    | Arch package   |
+| ------------------------------- | -------------- |
+| `wayland-client`, `wayland-egl` | `wayland`      |
+| `dl`                            | `glibc`        |
+| `EGL`, `OpenGL`                 | `libglvnd`     |
+| `png16`                         | `libpng`       |
+| `pipewire-0.3`                  | `libpipewire`  |
+| `atomic`                        | `libatomic`    |
+| `systemd`                       | `systemd-libs` |
 
 Build at the repository root, play music and run:
 
@@ -107,3 +108,38 @@ Try `./otorama ctl delay 90` for the active sink or `./otorama ctl delay example
 Recheck after changing the audio route or buffer size.
 
 To draw something new, see [Make your own look](docs/looks.md), the [format](docs/look-format.md) and the [preview studio](studio/README.md).
+
+## Remember drops
+
+Song memory is off by default.
+It lets a custom look [build up to a drop](docs/look-format.md#sound) on a later play.
+The bundled looks don't use it.
+
+**This keeps a private listening history on disk.**
+Otorama stores up to 500 maps of 64 KiB each in `$XDG_CACHE_HOME/otorama/songs` (normally `~/.cache/otorama/songs`).
+Only your user can access the folder (0700) and files (0600).
+Each map contains drop times, an energy score and four energy levels per tenth of a second.
+It contains no audio, titles, artists, URLs or play dates.
+Someone who knows the player, URL, title, artist, album and length can check the hashed filename for a match.
+File times can reveal when you listened.
+
+To opt in, add this to the end of your [scene](#save-a-scene):
+
+```toml
+[songs]
+player = "spotify"
+```
+
+Use the exact part of your player's MPRIS bus name after `org.mpris.MediaPlayer2.`.
+Otorama reads that player only and disconnects while hidden.
+It never starts the player or controls playback.
+
+Start Otorama before playback and use the same audio output as the player.
+Play a song of 1 to 20 minutes from start to finish without pausing, skipping, seeking, changing audio outputs or losing capture.
+On a later play, Otorama checks the live sound against the map before it predicts a drop.
+Other sounds on the same output can interfere.
+Another full listen can replace a mismatched map.
+When the cache fills, the least recently used map goes first.
+
+To stop remembering, remove `[songs]` and its settings.
+To forget all songs, stop Otorama and delete the `songs` folder.

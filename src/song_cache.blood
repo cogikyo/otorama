@@ -1,0 +1,130 @@
+namespace otorama.songs
+
+priv fn encode(song: Song) -> std.bytes.Bytes {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str("OSM1")
+    bytes.push_byte(song.score)
+    bytes.push_byte(song.drops.len().to_u8())
+    for t in song.drops { bytes.push_u32_le((t / 1_000_000).to_u32()) }
+    for level in song.levels { bytes.push_bytes(level) }
+    let checksum = std.hash.blake3(bytes)
+    bytes.push_bytes(checksum)
+    bytes
+}
+
+priv fn decode(bytes: [u8], length: u64) -> Option<Song> {
+    if bytes.len() < 38 || bytes.len() > 65536 || !std.bytes.eq(bytes[..4], "OSM1") { return .None }
+    let end = bytes.len() - 32
+    let start = 6 + 4 * bytes[5].to_u64()
+    if end < start || (end - start) % 4 != 0 || (end - start) / 4 > 12000 ||
+        !std.bytes.eq(std.hash.blake3(bytes[..end]), bytes[end..]) { return .None }
+    let duration = (end - start) / 4 * FRAME
+    if duration + 250_000_000 < length || duration > length + 250_000_000 { return .None }
+    let song = Song { score: bytes[4] }
+    let last: u64 = 0
+    for i in 0..bytes[5].to_u64() {
+        let pos = 6 + 4 * i
+        let t = std.bytes.load_u32_le(bytes, pos).to_u64() * 1_000_000
+        if t < last + RAMP || t >= duration { return .None }
+        song.drops.push(t)
+        last = t
+    }
+    for i in 0..(end - start) / 4 {
+        let j = start + 4 * i
+        song.levels.push([bytes[j], bytes[j + 1], bytes[j + 2], bytes[j + 3]])
+    }
+    .Some(move song)
+}
+
+priv fn directory() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("XDG_CACHE_HOME") is .Some(base) && base.starts_with("/") {
+        return std.path.join(base, "otorama/songs")
+    }
+    if std.sys.Env.var("HOME") is .Some(home) && home.starts_with("/") {
+        return std.path.join(home, ".cache/otorama/songs")
+    }
+    ""
+}
+
+priv fn cache(path: str, create: bool) -> std.os.DirFd needs { std.os.Libc } fails { std.os.Errno } {
+    let parent = std.path.parent(path) ?? fail std.os.Errno { code: std.os.EINVAL }
+    if create {
+        let base = std.path.parent(parent) ?? fail std.os.Errno { code: std.os.EINVAL }
+        std.os.mkdir_all(base)?
+        let result = try std.os.mkdir(parent, 0o700)
+        if result is .Err(e) && e.code != std.os.EEXIST { fail e }
+    }
+    let root = std.os.DirFd.open_dir_nofollow(parent)?
+    defer std.os.DirFd.close_quiet(move root)
+    let st = root.borrow().fstat()?
+    if std.os.current_euid() != .Some(std.sys.stat_uid(st)) || std.sys.stat_mode(st) & 0o022 != 0 {
+        fail std.os.Errno { code: std.os.EACCES }
+    }
+    if create {
+        let result = try root.mkdir_at_bytes("songs", 0o700)
+        if result is .Err(e) && e.code != std.os.EEXIST { fail e }
+    }
+    let dir = root.open_dir_at_nofollow("songs")?
+    errdefer std.os.DirFd.close_quiet(move dir)
+    let info = dir.borrow().fstat()?
+    if std.os.current_euid() != .Some(std.sys.stat_uid(info)) || std.sys.stat_mode(info) & 0o7777 != 0o700 {
+        fail std.os.Errno { code: std.os.EACCES }
+    }
+    move dir
+}
+
+priv fn load(path: str, key: str, length: u64) -> Option<Song> needs { std.os.Libc } fails { std.os.Errno } {
+    if path.is_empty() { return .None }
+    let dir = cache(path, false)?
+    defer std.os.DirFd.close_quiet(move dir)
+    let file = dir.open_at_bytes(key, std.os.o_nofollow() | std.os.O_NONBLOCK, 0)?
+    defer std.os.close_quiet(move file)
+    let stat = file.fstat()?
+    let size = std.sys.stat_size(stat)
+    if std.os.current_euid() != .Some(std.sys.stat_uid(stat)) || std.sys.stat_mode(stat) & 0o177777 != 0o100600 ||
+        std.sys.stat_nlink(stat) != 1 || size < 38 || size > 65536 { return .None }
+    let bytes = Vec.filled<u8>(size.to_u64(), 0)
+    let offset: u64 = 0
+    while offset < bytes.len() {
+        let n = file.read(mut bytes[offset..])?
+        if n == 0 { return .None }
+        offset += n
+    }
+    let song = decode(bytes, length)
+    if song.is_some() {
+        let now = std.os.Timespec { sec: 0, nsec: std.os.UTIME_NOW }
+        std.os.futimens(file.borrow().raw_fd(), std.os.FileTimes { access: now, modified: now })?
+    }
+    move song
+}
+
+priv struct Entry { key: str, stamp: std.os.Timespec }
+
+priv fn save(path: str, key: str, song: Song) needs { std.os.Libc } fails { std.os.Errno } {
+    if path.is_empty() || song.levels.len() > 12000 { return }
+    let dir = cache(path, true)?
+    defer std.os.DirFd.close_quiet(move dir)
+    let lock = dir.open_at_bytes(".", std.os.o_directory(), 0)?
+    defer std.os.close_quiet(move lock)
+    std.os.flock(lock, .ExclusiveNonBlocking)?
+    let temp = ".otorama.partial"
+    let entries: Vec<Entry> = []
+    for e in dir.list_dir()? {
+        if e.name == temp { dir.unlink_at(temp, 0)?; continue }
+        let hash: [u8; 32] = [0; 32]
+        if e.name == key || e.name.len() != 64 || (std.enc.hex_decode(e.name, mut hash) ?? 0) != 32 { continue }
+        let st = dir.fstatat(e.name, std.os.AT_SYMLINK_NOFOLLOW)?
+        if std.sys.stat_mode(st) & 0o170000 != 0o100000 { continue }
+        entries.push(Entry { key: e.name.clone(), stamp: std.sys.stat_mtime(st) })
+    }
+    entries.sort_by { a, b =>
+        if a.stamp.sec != b.stamp.sec { a.stamp.sec.cmp(b.stamp.sec) } else { a.stamp.nsec.cmp(b.stamp.nsec) }
+    }
+    let file = dir.open_at_bytes(temp, std.os.O_CREAT | std.os.O_WRONLY | std.os.O_EXCL, 0o600)?
+    errdefer { let _ = try dir.unlink_at(temp, 0) }
+    defer std.os.close_quiet(move file)
+    std.os.fchmod(file.borrow().raw_fd(), 0o600)?
+    std.os.write_all(file, encode(song))?
+    for i in 0..entries.len().saturating_sub(499) { dir.unlink_at(entries[i].key, 0)? }
+    dir.rename_at_bytes(temp, dir, key)?
+}

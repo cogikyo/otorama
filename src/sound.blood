@@ -89,6 +89,7 @@ priv struct Hop {
 }
 
 pub struct Analysis {
+    pub cue: Cue = Cue {}
     priv banks: Vec<Bank>
     priv pcm: Vec<f32>
     priv hops: Vec<Hop> = Vec.filled(TICKS, Hop {})
@@ -101,6 +102,44 @@ pub struct Analysis {
     priv delivered: u64 = 0
     priv written: u64 = PAD
     priv latest: u64 = 0
+}
+
+@repr(C) @derive(Copy)
+pub struct Cue {
+    pub drop: u64 = 0
+    pub expires: u64 = 0
+}
+
+pub fn Cue.value(c: Cue, now: u64, lead: u64) -> f32 {
+    if now >= c.expires { return 0.0 }
+    let left = c.drop.saturating_sub(now.saturating_sub(lead))
+    if left == 0 || left >= 8_000_000_000 { return 0.0 }
+    1.0 - left.to_f32() / 8.0e9
+}
+
+@repr(C)
+pub struct Energy {
+    pub start: u64 = 0
+    pub count: u64 = 0
+    pub power: [[f32; 4]; 40] = [[0.0; 4]; 40]
+}
+
+pub fn Analysis.energy(a: Analysis, mut cursor: u64) -> Energy {
+    let end = a.delivered / STRIDE + 1
+    let first = std.num.max(std.num.max(cursor, PAD / STRIDE + 1), end.saturating_sub(40))
+    if first >= end { return Energy {} }
+    let block = Energy { start: a.origin + time_ns((first - 1) * STRIDE, false), count: end - first }
+    for t in first..end {
+        let bins = a.hops[t % TICKS].raw
+        let power: [f32; 4] = [a.power[t % 600], 0.0, 0.0, 0.0]
+        for i in 0..96 {
+            let band: u64 = if i < 22 { 1 } else if i < 54 { 2 } else { 3 }
+            power[band] += bins[i] * bins[i]
+        }
+        block.power[t - first] = power
+    }
+    cursor = end
+    block
 }
 
 pub fn Analysis.new() -> Analysis {
@@ -257,6 +296,7 @@ pub struct Sound {
     pub now_row: f32 = 0.0
     pub ahead: f32 = 0.0
     pub build: f32 = 0.0
+    pub drop: f32 = 0.0
     priv step: Cursor = Cursor {}
     priv draw: Cursor = Cursor {}
     priv reader: Detail = Detail {}
@@ -323,6 +363,7 @@ priv fn centered(a: Analysis, tick: u64, s: u64, mut out: Vec<f32>) {
 }
 
 pub fn Sound.read(mut sound: Sound, a: Analysis, now: u64, lead: u64, dt: f32, step: bool, inputs: u32, period: f32) {
+    sound.drop = if now > a.last + 51_000_000 { 0.0 } else { a.cue.value(now, lead) }
     if a.last == 0 || now < a.origin { return }
     let s = stamp(a, now.saturating_sub(lead))
     let t = stamp(a, now)

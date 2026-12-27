@@ -6,6 +6,7 @@ pub struct Scene {
     pub album: [f32; 15] = [0.0; 15]
     pub target: str = ""
     pub max_fps: Option<u64> = .None
+    pub player: str = ""
     pub delays: Map<str, u64> = Map.new()
     pub looks: Vec<Look> = []
     pub light: str = ""
@@ -276,6 +277,26 @@ priv fn selector(src: Source, key: str, value: toml.Value, choice: str) -> str f
     fail src.error(key, "expected a look folder name")
 }
 
+priv fn player(src: Source, value: toml.Value) -> str fails { Error } {
+    let .Table { entries } = value else { fail src.error("songs", "expected a table with player") }
+    for e in entries {
+        if e.key != "player" { fail src.error("songs.${e.key}", "unknown songs setting") }
+    }
+    let invalid = src.error("songs.player", "expected the exact name after org.mpris.MediaPlayer2.")
+    let name = value.get_str("player") ?? fail invalid
+    if name.len() > 232 { fail invalid }
+    let initial = true
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c == '.' && !initial { initial = true; continue }
+        if c != '_' && c != '-' && !(c >= 'A' && c <= 'Z') && !(c >= 'a' && c <= 'z') &&
+            (initial || c < '0' || c > '9') { fail invalid }
+        initial = false
+    }
+    if initial { fail invalid }
+    name
+}
+
 priv fn Watch.locate(mut w: Watch, lib: Library, id: str) -> str needs { std.sys.Fs } fails { Error } {
     for base in lib.roots() {
         let root = std.path.join(base, id)
@@ -307,6 +328,7 @@ pub fn Watch.load(mut w: Watch, lib: Library, choice: str) -> Scene needs { File
             match e.key {
                 "colors" | "palette" | "params" => continue
                 "max_fps" => scene.max_fps = .Some(checked(src, e.key, e.value, 30, 240)?.to_u64())
+                "songs" => scene.player = player(src, e.value)?
                 "target" => {
                     let .Str { v } = e.value else { fail src.error("target", "expected a sink name or \"\"") }
                     if v.contains("\0") { fail src.error("target", "expected a sink name without NUL") }

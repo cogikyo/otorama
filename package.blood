@@ -14,8 +14,9 @@ Package {
             "dlsym", "strcmp", "strdup", "calloc", "free", "mallopt",
             "pw_*", "otorama_capture_*", "__atomic_load_8", "__atomic_exchange_8", "__atomic_compare_exchange_8",
             "bind", "connect", "chmod",
+            "sd_bus_*", "socketpair", "pthread_create", "pthread_detach", "otorama_songs", "send", "recv",
             "egl*", "gl*", "png_image_*"
         ]
-        linux: Link { libs: ["wayland-client", "wayland-egl", "dl", "EGL", "OpenGL", "png16", "pipewire-0.3", "atomic"] }
+        linux: Link { libs: ["wayland-client", "wayland-egl", "dl", "EGL", "OpenGL", "png16", "pipewire-0.3", "atomic", "systemd"] }
     }
 }

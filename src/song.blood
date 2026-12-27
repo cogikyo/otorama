@@ -1,0 +1,222 @@
+namespace otorama.songs
+
+priv const HOP: u64 = 5_000_000
+priv const FRAME: u64 = 20 * HOP
+priv const RAMP: u64 = 8_000_000_000
+priv const WINDOW: u64 = 14
+priv const RING: u64 = WINDOW * 20
+
+priv struct Song {
+    levels: Vec<[u8; 4]> = []
+    drops: Vec<u64> = []
+    score: u8 = 0
+}
+
+priv struct Recording {
+    song: Song = Song {}
+    power: Vec<f32> = []
+}
+
+priv fn Recording.onset(r: Recording, frame: u64) -> u64 {
+    let best = frame * 20
+    let rise: f32 = 0.0
+    for t in (frame - 3) * 20..(frame + 3) * 20 {
+        let before: f32 = 0.0
+        let after: f32 = 0.0
+        for i in 0..10 {
+            before += r.power[t - 1 - i]
+            after += r.power[t + i]
+        }
+        if after - before > rise {
+            rise = after - before
+            best = t
+        }
+    }
+    best * HOP
+}
+
+priv fn finish(move r: Recording) -> Option<Song> {
+    let levels = r.song.levels
+    if levels.len() < 590 { return .None }
+    let loudness = levels.map { v => v[0] }
+    loudness.sort()
+    let top = loudness[loudness.len() * 95 / 100].to_f32()
+    if top < 50.0 { return .None }
+    let sum: f32 = 0.0
+    for level in levels {
+        sum += std.f32.clamp(1.0 + (level[0].to_f32() - top) / 40.0, 0.0, 1.0)
+    }
+    r.song.score = (255.0 * sum / levels.len().to_f32()).round().to_u8()
+    let strength: f32 = 0.0
+    for t in 81..levels.len() - 20 {
+        let lift: f32 = 0.0
+        let volume: f32 = 0.0
+        let edge: f32 = 0.0
+        for i in 0..20 {
+            let prev = levels[t - i - 1]
+            let next = levels[t + i]
+            volume += next[0].to_f32()
+            lift += 0.7 * (next[0].to_f32() - prev[0].to_f32()) + 0.3 * (next[1].to_f32() - prev[1].to_f32())
+            if i == 3 { edge = lift / 4.0 }
+        }
+        if volume / 20.0 < top - 24.0 || lift / 20.0 < 8.0 || edge < 10.0 { continue }
+        let weight = lift / 20.0 + edge
+        let at = r.onset(t)
+        if at < RAMP { continue }
+        if !r.song.drops.is_empty() && at < r.song.drops[r.song.drops.len() - 1] + RAMP + 750_000_000 {
+            if weight <= strength { continue }
+            let _ = r.song.drops.pop() ?? 0
+        }
+        r.song.drops.push(at)
+        strength = weight
+    }
+    .Some(move r.song)
+}
+
+priv struct Sample {
+    n: u64 = 0
+    power: [[f32; 4]; 20] = [[0.0; 4]; 20]
+    recent: Vec<[u8; 4]> = Vec.filled(RING, [0; 4])
+    candidate: u64 = 0
+    streak: u64 = 0
+}
+
+priv fn Sample.push(mut s: Sample, power: [f32; 4]) {
+    s.power[s.n % 20] = power
+    s.n += 1
+    if s.n < 20 { return }
+    let level: [u8; 4] = [0; 4]
+    for band in 0..4 {
+        let sum: f32 = 0.0
+        for tick in s.power { sum += tick[band] }
+        let db = 200.0 + 20.0 * std.f32.max(sum / 20.0, 1.0e-10).log10()
+        level[band] = std.f32.clamp(db.round(), 0.0, 255.0).to_u8()
+    }
+    s.recent[s.n % RING] = level
+}
+
+priv fn Sample.error(s: Sample, song: Song, end: u64, lag: u64, acquiring: bool) -> f32 {
+    let delta: f32 = 0.0
+    let square: f32 = 0.0
+    let change: f32 = 0.0
+    let count: f32 = 0.0
+    for i in 0..WINDOW {
+        let index = end - i - 1
+        let tick = s.n - lag - 20 * i
+        let live = s.recent[tick % RING]
+        let saved = song.levels[index]
+        for k in 0..4 {
+            if saved[k] < 12 && live[k] < 12 { continue }
+            let x = saved[k].to_f32()
+            let d = x - live[k].to_f32()
+            delta += d
+            square += d * d
+            count += 1.0
+            if acquiring && i != 0 {
+                let a = (x - song.levels[index + 1][k].to_f32()).abs()
+                let b = (live[k].to_f32() - s.recent[(tick + 20) % RING][k].to_f32()).abs()
+                change += std.f32.min(a, b)
+            }
+        }
+    }
+    if count < 32.0 || (acquiring && change < count * 2.5) { return 1000.0 }
+    let gain = delta / count
+    square / count - gain * gain
+}
+
+priv fn Sample.align(s: Sample, song: Song, now: u64, hint: u64) -> u64 {
+    if s.n < RING + 19 { return 0 }
+    let center = now.saturating_sub(hint) / FRAME
+    let best: f32 = 4.0
+    let winner: u64 = 0
+    let first: u64 = 0
+    let last: u64 = 0
+    for end in std.num.max(WINDOW, center.saturating_sub(14))..=std.num.min(song.levels.len(), center + 14) {
+        for lag in 0..20 {
+            let error = s.error(song, end, lag, true)
+            if error > 16.0 { continue }
+            last = end * FRAME + lag * HOP
+            if first == 0 { first = last }
+            if last > first + 80_000_000 { return 0 }
+            if error < best {
+                best = error
+                winner = last
+            }
+        }
+    }
+    if winner == 0 || winner > first + 40_000_000 || last > winner + 40_000_000 { return 0 }
+    now.saturating_sub(winner)
+}
+
+priv fn Sample.acquire(mut s: Sample, song: Song, now: u64, hint: u64) -> u64 {
+    let origin = s.align(song, now, hint)
+    if origin == 0 || origin > s.candidate + 15_000_000 || s.candidate > origin + 15_000_000 { s.streak = 0 }
+    s.candidate = origin
+    if origin == 0 { return 0 }
+    s.streak += 1
+    if s.streak < 4 { return 0 }
+    s.streak = 0
+    origin
+}
+
+priv struct Listen {
+    hint: u64
+    saved: Option<Song>
+    recording: Option<Recording>
+    sample: Sample = Sample {}
+    last: u64 = 0
+    origin: u64 = 0
+    since: u64 = 0
+    agreed: u64 = 0
+}
+
+priv fn gap(mut l: Listen) {
+    l.recording = .None
+    l.sample.n = 0
+    l.origin = 0
+    l.last = 0
+}
+
+priv fn push(mut l: Listen, block: otorama.spectrum.Energy) {
+    if block.count == 0 || (l.last != 0 && block.start != l.last) { gap(mut l) }
+    for i in 0..block.count {
+        let at = block.start + i * HOP
+        if at < l.hint { continue }
+        if l.last == 0 && at > l.hint + 51_000_000 { l.recording = .None }
+        l.last = at + HOP
+        l.sample.push(block.power[i])
+        let n = l.sample.n
+        if n <= 240_000 && l.recording.take() is .Some(r) {
+            r.power.push(block.power[i][0])
+            if n % 20 == 0 { r.song.levels.push(l.sample.recent[n % RING]) }
+            l.recording = .Some(move r)
+        }
+        if n % 20 != 0 { continue }
+        if l.saved is .Some(song) {
+            if l.origin == 0 {
+                l.origin = l.sample.acquire(song, l.last, l.hint)
+                l.since = l.last
+            } else {
+                let steps = l.last.saturating_sub(l.origin) / HOP
+                let end = steps / 20
+                if end > song.levels.len() || l.sample.error(song, end, steps % 20, false) > 16.0 {
+                    l.origin = 0
+                }
+            }
+            if l.origin != 0 { l.agreed += FRAME }
+        }
+    }
+}
+
+priv fn cue(l: Listen) -> otorama.spectrum.Cue {
+    if l.origin != 0 && l.saved is .Some(song) {
+        for t in song.drops {
+            let drop = l.origin + t
+            if drop > l.last + RAMP + 200_000_000 { break }
+            if drop >= l.since + RAMP && drop + 750_000_000 > l.last {
+                return otorama.spectrum.Cue { drop, expires: l.last + 150_000_000 }
+            }
+        }
+    }
+    otorama.spectrum.Cue {}
+}

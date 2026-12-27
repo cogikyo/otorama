@@ -7,7 +7,7 @@ priv const COMPILED: std.sys.Token = std.sys.Token { raw: 4 }
 
 priv bundle Platform = {
     Wl, std.Unsafe, otorama.render.Egl, otorama.render.Gl, otorama.capture.PipeWire, otorama.control.Unix,
-    std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Poll, otorama.config.Png
+    std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Poll, otorama.config.Png, otorama.songs.Link
 }
 
 priv struct Pane {
@@ -41,6 +41,7 @@ priv struct Host {
     missing: Vec<str> = []
     engine: otorama.spectrum.Engine
     analysis: otorama.spectrum.Analysis
+    songs: Option<otorama.songs.Client> = .None
     inputs: u32 = 0
     desk: Desk
     monitor: Option<otorama.capture.Monitor> = .None
@@ -183,7 +184,8 @@ priv fn delay(h: Host) -> u64 {
     if h.monitor is .Some(m) { (h.scene.delays.get(m.sink()) ?? 0) * 1_000_000 } else { 0 }
 }
 
-priv fn stop_capture(mut h: Host) needs { otorama.capture.PipeWire, std.Unsafe, std.sys.Poll, otorama.render.Gl } fails { std.sys.IoError } {
+priv fn stop_capture(mut h: Host) needs { otorama.capture.PipeWire, std.Unsafe, std.sys.Poll, otorama.render.Gl, std.os.Libc } fails { std.sys.IoError } {
+    otorama.songs.close(h.songs.take())
     if h.monitor.take() is .Some(m) {
         defer otorama.capture.Monitor.close(move m)
         std.sys.Poll.deregister(mut h.poll, m.fd())?
@@ -193,7 +195,15 @@ priv fn stop_capture(mut h: Host) needs { otorama.capture.PipeWire, std.Unsafe, 
     h.retry = 0
 }
 
-priv fn capture(mut h: Host, ready: bool, now: u64) -> bool needs { otorama.capture.PipeWire, std.Unsafe, std.sys.Poll, std.sys.Stdio, otorama.render.Gl } fails { std.sys.IoError } {
+priv fn listen(mut h: Host) needs { otorama.songs.Link, std.os.Libc } {
+    h.analysis.cue = otorama.spectrum.Cue {}
+    let next: Option<otorama.songs.Client> = if !h.scene.player.is_empty() && h.monitor is .Some(m) && !m.sink().is_empty() {
+        otorama.songs.open(h.scene.player)
+    } else { .None }
+    otorama.songs.close(std.mem.replace(mut h.songs, move next))
+}
+
+priv fn capture(mut h: Host, ready: bool, now: u64) -> bool needs { otorama.capture.PipeWire, std.Unsafe, std.sys.Poll, std.sys.Stdio, otorama.render.Gl, otorama.songs.Link, std.os.Libc } fails { std.sys.IoError } {
     if !ready && now < h.retry { return false }
     let batch: Option<Result<otorama.capture.Batch, otorama.capture.Error>> = .None
     h.monitor = match move h.monitor {
@@ -233,11 +243,13 @@ priv fn capture(mut h: Host, ready: bool, now: u64) -> bool needs { otorama.capt
             if batch.reset {
                 reset(mut h)
                 h.delay = delay(h)
+                listen(mut h)
             }
             if !h.pcm.is_empty() {
                 h.analysis.push(h.pcm, batch.end_ns)
                 if h.inputs & 16 != 0 { h.engine.push(h.pcm, batch.end_ns) }
             }
+            if h.songs.is_some() { h.songs = otorama.songs.update(move h.songs, mut h.analysis, batch, h.pcm.len() / 2) }
             batch.reset || !h.pcm.is_empty()
         }
     }
@@ -504,7 +516,9 @@ priv fn reload(mut h: Host) needs { Platform, std.tasks.Tasks } fails { DisplayE
             h.renderer.commit(move candidate)
             h.failed.clear()
             if scene.target != h.scene.target { stop_capture(mut h)? }
+            let switched = scene.player != h.scene.player
             h.scene = move scene
+            if switched { listen(mut h) }
             retime(mut h)
             reconcile(mut h)?
             for pane in mut h.panes {
@@ -537,6 +551,7 @@ priv fn startup(library: otorama.config.Library, hidden: bool) -> Host needs { P
 }
 
 priv fn shutdown(move h: Host) needs { Platform } fails { std.sys.IoError } {
+    otorama.songs.close(move h.songs)
     for fd in [h.desk.events, h.desk.query] {
         if fd >= 0 { std.os.close_quiet(std.os.from_raw(fd)) }
     }

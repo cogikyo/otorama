@@ -23,7 +23,7 @@ priv const COMMAND: str = """
 
 @derive(Copy)
 priv enum Source {
-    Time, Dt, Step, Kind, Size, Lead, Ahead, NowRow, Build, Hit, Count, Windows, Info, Album
+    Time, Dt, Step, Kind, Size, Lead, Ahead, NowRow, Build, Drop, Hit, Count, Windows, Info, Album
     Param(u64)
     Sample { index: u64, unit: u32 }
     Image { index: u64, unit: u32 }
@@ -278,6 +278,7 @@ priv fn kernel(pass: otorama.config.Pass, look: otorama.config.Look, mut work: u
             "uLead" => (.Lead, FLOAT)
             "uAhead" => (.Ahead, FLOAT)
             "uBuild" => (.Build, FLOAT)
+            "uDrop" => (.Drop, FLOAT)
             "uNowRow" => (.NowRow, FLOAT)
             "uHit" if pass.phase == .Draw => (.Hit, FLOAT)
             "uStep" => (.Step, 0x1404)
