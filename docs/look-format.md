@@ -245,7 +245,7 @@ A compute pass in `draw` gets both defines, so it can read `uDetail` and `uHit` 
 | `float uAhead` | How far ahead it has actually heard, 0 to `uLead`           |
 
 - In `draw`, `uStep` is the number of the latest step. It's zero in `init` and in looks without a `step` list.
-- `uDt` in `draw` is one screen refresh at start and after waking from rest. It's zero in `init`.
+- At start and after waking from rest, `uDt` in `draw` is one [picture interval](#clocks). It's zero in `init`.
 - All passes in one run of a list share a snapshot of time, sound and windows.
 
 ### Sound
@@ -365,6 +365,7 @@ On an error it keeps the previous version, or fails if there isn't one.
 
 - parameter values of the same type
 - `glow`, `settle_s` and `still`
+- adding, changing or removing `max_fps` in the scene
 - shaders used only by raster passes in `draw`, if storage layouts don't change
 
 **Everything else resets it.**
@@ -388,11 +389,11 @@ Previews in the studio always restart from the beginning of the clip.
 | Memory per output                           | 512 MiB                 |
 | Compute groups per pass                     | 8192                    |
 | Threads per group                           | 256                     |
-| Compute invocations plus vertices per frame | 8,388,608               |
+| Compute invocations plus vertices per batch | 8,388,608               |
 
 - **Memory** includes buffers, decoded images, depth, mipmaps, sound textures, the stage and bloom.
   - A crossfade also needs four bytes per output pixel for the old picture.
-- **The per-frame count** adds `init`, four runs of `step` and `draw`, each at its declared maximum.
+- **The batch limit** counts `init`, four runs of `step` and `draw`, each at its declared maximum.
 - Incomplete targets, undeclared inputs, mismatched layouts and anything past the device's own limits are also errors.
 
 These limits can't stop a slow shader loop or a GPU hang.
@@ -410,17 +411,30 @@ At capture time `t` each output has speaker time `S = t - L` in seconds.
 Times round down to a sample at 48 kHz stereo.
 Sample zero starts the hop grid, even when a preview starts mid-song.
 
-- **`uLead`** is `L = max(0, configured delay − one refresh)`, from 0 to .750.
+- **`uLead`** is `L = max(0, configured delay − one physical refresh)`, from 0 to .750.
   - An unlisted sink has zero delay, and an unknown refresh rate counts as 60 Hz.
   - The studio's `--ahead` supplies L directly in milliseconds.
 - **`uTime`** is S minus the first S.
 - **`uDt`** in `draw` is elapsed speaker seconds.
 - **`uStep`** counts executed ticks from zero.
 
+On the desktop the picture interval is `n` physical refreshes, one by default.
+With a [scene limit](../README.md#limit-the-frame-rate), `n` is the smallest positive integer for which `refresh_hz / n ≤ 1.01 × max_fps`.
+For example, 60 fps on a 144 Hz screen gives `n = 3` and 48 fps.
+The studio uses its own frame rate.
+
+Otorama waits for the previous Wayland frame callback before drawing again.
+The first picture, edits and the clear at rest can precede the picture deadline.
+During playback, Otorama clamps the previous deadline to the range from half a physical refresh ago to now, then adds one picture interval.
+This lets a late frame catch up a little and prevents early edits from pushing later pictures further into the future.
+On the first picture or wake, the interval starts now.
+
 `init` runs once on reset.
 `step` then runs at the first paint and every `1/hz` through the current S, and `draw` runs once per ready frame.
 Empty step lists are skipped.
-If more than four ticks are due, the backlog is discarded and one tick starts at the current S.
+When `n > 1` and playback is active, Otorama also wakes for the third pending tick if it falls before the next picture and the callback has arrived.
+It runs the due ticks without painting or requesting another callback.
+In either kind of batch, if more than four ticks are due, Otorama discards the backlog and starts one tick at the current S.
 
 ### Delivered audio
 
@@ -479,7 +493,7 @@ It can be up to three hops newer than row zero.
 - [Bars](../examples/looks/bars/motion.comp) runs separate mixes and springs for the two strips and the ring once per paint.
 
 **Late batches.** Short `uGlide` and `uDetail` take the maximum of new hops through S.
-They ignore hops older than a tick or refresh, plus one block, plus 8 ms.
+They ignore hops older than a tick in `step` or a picture interval in `draw`, plus one block and 8 ms.
 A block is at most 2048 samples, and one hop in the studio.
 With no fresh hop they hold the last one for a block plus 8 ms, then go silent.
 

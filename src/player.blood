@@ -105,12 +105,23 @@ priv fn install(mut pane: Pane, mut ready: Replacement) needs { otorama.render.G
 
 priv fn seconds(ns: u64) -> f32 { (ns.to_f64() / 1.0e9).to_f32() }
 
+priv fn Player.stamp(player: Player, tick: u64, hz: u64) -> u64 {
+    player.anchor + (tick * 1_000_000_000 + hz - 1) / hz
+}
+
+priv fn deadline(pane: Pane, plan: otorama.render.Plan, hz: u64, lead: u64) -> u64 {
+    if pane.interval > pane.period && pane.playing && plan.steps && pane.player is .Some(player) {
+        return std.num.min(pane.due, player.stamp(player.tick + 2, hz) + lead)
+    }
+    pane.due
+}
+
 priv fn play(
     mut pane: Pane, r: otorama.render.Renderer, surface: otorama.render.Surface, display: Display,
     look: otorama.config.Look, album: [f32],
     analysis: otorama.spectrum.Analysis, engine: otorama.spectrum.Engine,
     now: u64, lead: u64, windows: otorama.render.Windows, active: bool, next: u64,
-) needs { Wl, std.Unsafe, otorama.render.Egl, otorama.render.Gl } fails { DisplayError, otorama.render.Error } {
+) -> u64 needs { Wl, std.Unsafe, otorama.render.Egl, otorama.render.Gl } fails { DisplayError, otorama.render.Error } {
     let cutoff = now.saturating_sub(lead)
     let index = pane.index
     let plan = r.live.plans[index]
@@ -120,38 +131,74 @@ priv fn play(
         pane.player = .Some(Player { stage: move stage })
     }
     let fading = pane.player is .Some(p) && p.stage.fading()
-    if (active || fading) && pane.due > now && !pane.dirty && (pane.playing || fading) { return }
     if !active && !fading {
         pane.due = next.saturating_add(lead)
         let clear = !look.keep && (pane.dirty || pane.playing)
         pane.playing = false
         if clear { r.present(surface, true)? }
-        if !pane.dirty || !look.keep { pane.dirty = false; return }
+        if !pane.dirty || !look.keep { pane.dirty = false; return pane.due }
+    }
+    let between = pane.due > now && !pane.dirty && (pane.playing || fading)
+    if between {
+        if !active { return pane.due }
+        let wake = deadline(pane, plan, look.hz, lead)
+        if wake > now { return wake }
     }
     otorama.render.bind(r.display, surface.handle, r.context)?
-    let .Some(player) = pane.player.take() else { return }
+    let .Some(player) = pane.player.take() else { return pane.due }
     errdefer otorama.render.Stage.close(move player.stage)
+    if between {
+        steps(mut player, r, index, look, album, analysis, cutoff, lead, windows)
+        otorama.render.flush()?
+        pane.player = .Some(move player)
+        return deadline(pane, plan, look.hz, lead)
+    }
     player.stage.fade(now)
     if !active && (!look.keep || !pane.dirty) {
         player.stage.still(plan, look.keep)
     } else {
-        draw(mut player, r, index, look, album, analysis, engine, now, lead, windows, active, pane.playing, pane.period, pane.last)
+        draw(mut player, r, index, look, album, analysis, engine, now, lead, windows, active, pane.playing, pane.interval, pane.last)
     }
     if active || player.stage.fading() {
         request_frame(mut pane.layer, display)?
-        pane.due = if pane.playing { std.num.max(pane.due, now - pane.period / 2) + pane.period } else { now + pane.period }
+        let base = if pane.playing { std.num.clamp(pane.due, now.saturating_sub(pane.period / 2), now) } else { now }
+        pane.due = base + pane.interval
     } else { pane.due = next.saturating_add(lead) }
     r.present(surface, false)?
     pane.dirty = false
     pane.playing = active
     pane.last = cutoff
     pane.player = .Some(move player)
+    pane.due
+}
+
+priv fn steps(
+    mut player: Player, r: otorama.render.Renderer, index: u64, look: otorama.config.Look, album: [f32],
+    analysis: otorama.spectrum.Analysis, cutoff: u64, lead: u64, windows: otorama.render.Windows,
+) needs { otorama.render.Gl } {
+    let due = cutoff.saturating_sub(player.anchor) * look.hz / 1_000_000_000 + 1
+    if due > player.tick + 4 {
+        player.tick = 0
+        player.anchor = cutoff
+        due = 1
+    }
+    let dt: f32 = 1.0 / look.hz.to_f32()
+    while player.tick < due {
+        let stamp = player.stamp(player.tick, look.hz)
+        let clock = otorama.render.Clock {
+            time: seconds(stamp.saturating_sub(player.start)), dt, step: player.count.to_i32(), lead: seconds(lead)
+        }
+        player.sound.read(analysis, stamp + lead, lead, dt, true, r.live.plans[index].step, dt)
+        r.run(index, mut player.stage, look, .Step, clock, player.sound, windows, album)
+        player.count += 1
+        player.tick += 1
+    }
 }
 
 priv fn draw(
     mut player: Player, r: otorama.render.Renderer, index: u64, look: otorama.config.Look, album: [f32],
     analysis: otorama.spectrum.Analysis, engine: otorama.spectrum.Engine, now: u64, lead: u64,
-    windows: otorama.render.Windows, active: bool, playing: bool, period: u64, last: u64,
+    windows: otorama.render.Windows, active: bool, playing: bool, interval: u64, last: u64,
 ) needs { otorama.render.Gl } {
     let plan = r.live.plans[index]
     let cutoff = now.saturating_sub(lead)
@@ -161,34 +208,19 @@ priv fn draw(
         player.anchor = cutoff
         player.tick = 0
     }
-    let elapsed = if playing { cutoff.saturating_sub(last) } else { period }
+    let elapsed = if playing { cutoff.saturating_sub(last) } else { interval }
     let clock = otorama.render.Clock { time: 0.0, dt: 0.0, step: 0, lead: seconds(lead) }
     if first && look.passes.any({ p => p.phase == .Init }) {
-        player.sound.read(analysis, now, lead, 0.0, false, plan.init, seconds(period))
+        player.sound.read(analysis, now, lead, 0.0, false, plan.init, seconds(interval))
         r.run(index, mut player.stage, look, .Init, clock, player.sound, windows, album)
     }
     if (first || active) && plan.steps {
-        let due = cutoff.saturating_sub(player.anchor) * look.hz / 1000000000 + 1
-        if due > player.tick + 4 {
-            player.tick = 0
-            player.anchor = cutoff
-            due = 1
-        }
-        while player.tick < due {
-            let stamp = player.anchor + (player.tick * 1000000000 + look.hz - 1) / look.hz
-            clock.step = player.count.to_i32()
-            clock.time = seconds(stamp.saturating_sub(player.start))
-            clock.dt = 1.0 / look.hz.to_f32()
-            player.sound.read(analysis, stamp + lead, lead, clock.dt, true, plan.step, clock.dt)
-            r.run(index, mut player.stage, look, .Step, clock, player.sound, windows, album)
-            player.count += 1
-            player.tick += 1
-        }
+        steps(mut player, r, index, look, album, analysis, cutoff, lead, windows)
     }
     clock.step = player.count.saturating_sub(1).to_i32()
     clock.time = seconds(cutoff.saturating_sub(player.start))
     clock.dt = seconds(elapsed)
-    player.sound.read(analysis, now, lead, clock.dt, false, plan.draw, seconds(period))
-    if plan.draw & 16 != 0 { player.sound.detail(engine, cutoff, period) }
+    player.sound.read(analysis, now, lead, clock.dt, false, plan.draw, seconds(interval))
+    if plan.draw & 16 != 0 { player.sound.detail(engine, cutoff, interval) }
     r.run(index, mut player.stage, look, .Draw, clock, player.sound, windows, album)
 }

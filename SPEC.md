@@ -31,7 +31,10 @@ Never delay playback.
 Silence advances the sound clock even if PipeWire stops sending.
 
 Use the [look format](docs/look-format.md) for pass order, sound inputs, limits and rest.
-Run at most four fixed steps before a paint and skip the backlog if more are due.
+Follow each screen's refresh rate unless the scene sets [a frame limit](README.md#limit-the-frame-rate).
+Space pictures by whole refreshes without changing speaker time or the fixed step rate.
+Run at most four fixed steps per batch, including batches between pictures.
+If more are due, discard the backlog and run one step at the current speaker time.
 After `settle_s`, clear once or keep the last picture, then stop drawing and polling windows.
 Wake for sound, edits, commands or display changes.
 

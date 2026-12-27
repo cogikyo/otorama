@@ -5,6 +5,7 @@ pub struct Error { pub message: str }
 pub struct Scene {
     pub album: [f32; 15] = [0.0; 15]
     pub target: str = ""
+    pub max_fps: Option<u64> = .None
     pub delays: Map<str, u64> = Map.new()
     pub looks: Vec<Look> = []
     pub light: str = ""
@@ -305,6 +306,7 @@ pub fn Watch.load(mut w: Watch, lib: Library, choice: str) -> Scene needs { File
         for e in entries {
             match e.key {
                 "colors" | "palette" | "params" => continue
+                "max_fps" => scene.max_fps = .Some(checked(src, e.key, e.value, 30, 240)?.to_u64())
                 "target" => {
                     let .Str { v } = e.value else { fail src.error("target", "expected a sink name or \"\"") }
                     if v.contains("\0") { fail src.error("target", "expected a sink name without NUL") }

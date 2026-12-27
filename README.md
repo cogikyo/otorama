@@ -81,6 +81,19 @@ It watches the scene, palette and active looks, including files replaced on save
 A bad edit leaves the last good scene running and prints an error.
 Successful file reloads clear temporary settings but keep the live look selection until `ctl reload`.
 
+### Limit the frame rate
+
+By default, Otorama follows each screen's refresh rate.
+To draw less often, add `max_fps = 30` at the top of the scene file.
+Use an integer from 30 to 240. At 30 fps, motion looks less smooth.
+Add, change or remove the setting and save to try it without restarting the look.
+
+Otorama spaces pictures by a whole number of refreshes on each screen.
+It chooses the fastest rate that stays within the limit, allowing 1% over.
+For example, `max_fps = 60` on a 144 Hz screen gives 48 fps, one picture every three refreshes.
+The first picture, edits and the clear at rest can come early.
+The cap leaves playback, speaker delay and the look's [fixed steps](docs/look-format.md#clocks) unchanged.
+
 ## Match the picture to playback
 
 Omit `target` to follow the default sink, or set `target = "example.sink"` to wait for one exact PipeWire node.

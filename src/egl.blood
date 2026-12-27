@@ -86,6 +86,7 @@ pub shareable extern service Gl {
     fn read_buffer(mode: u32) = "glReadBuffer"
     fn status(target: u32) -> u32 = "glCheckFramebufferStatus"
     fn free_targets(n: i32, @ptr ids: [u32]) = "glDeleteFramebuffers"
+    fn flush() = "glFlush"
     fn finish() = "glFinish"
     fn error() -> u32 = "glGetError"
 }

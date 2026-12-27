@@ -315,9 +315,8 @@ priv fn issue(mut s: Stage, p: otorama.config.Pass, index: u64) needs { Gl } {
 }
 
 priv fn finish(mut s: Stage, plan: Plan, gain: f32) needs { Gl } {
-    Gl.disable(0x0B71)
-    Gl.disable(0x0BE2)
     if !s.bloom.is_empty() {
+        Gl.disable(0x0BE2)
         Gl.use_program(plan.down)
         let src = s.images[s.main]
         for i in 0..s.bloom.len() {
@@ -336,13 +335,14 @@ priv fn finish(mut s: Stage, plan: Plan, gain: f32) needs { Gl } {
             Gl.draw(4, 0, 3)
             level -= 1
         }
-        Gl.disable(0x0BE2)
     }
     s.gain = gain
     compose(s, plan, s.output)
 }
 
 priv fn compose(s: Stage, plan: Plan, output: Image) needs { Gl } {
+    Gl.disable(0x0B71)
+    Gl.disable(0x0BE2)
     target(output)
     Gl.use_program(plan.grade)
     Gl.scalar(0, s.gain)
@@ -358,8 +358,6 @@ pub fn Stage.snapshot(mut s: Stage, old: Stage, plan: Plan) needs { Gl } fails {
     let temporary: u64 = 0
     allocate(mut s.previous, false, [], mut temporary)?
     framebuffer(mut s.previous)?
-    Gl.disable(0x0B71)
-    Gl.disable(0x0BE2)
     compose(old, plan, s.previous)
     check_gl("switch")?
     s.weight = 0.0
@@ -387,6 +385,11 @@ pub fn Stage.still(mut s: Stage, plan: Plan, keep: bool) needs { Gl } {
 priv fn upload(im: Image, values: [f32]) needs { Gl } {
     bind_texture(im, 0)
     Gl.upload(TEX, 0, 0, 0, im.w, im.h, if im.format == 0x8230 { 0x8227 } else { 0x1908 }, FLOAT, values)
+}
+
+pub fn flush() needs { Gl } fails { Error } {
+    check_gl("step")?
+    Gl.flush()
 }
 
 pub fn Renderer.present(r: Renderer, surface: Surface, clear: bool) needs { Egl, Gl } fails { Error } {
