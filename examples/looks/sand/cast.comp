@@ -24,8 +24,9 @@ void main() {
     uint id=gl_GlobalInvocationID.x;
     if(id>=g.length()) return;
     vec4 p=g[id].pos;
-    float mass=p.w*p.w*2048.;
     if(p.z>0.) atomicAdd(levels[band(p.z)],1u);
+    if(p.w==0.) return;
+    float mass=p.w*p.w*2048.;
     if(p.z<12.) deposit(p.xy,mass*(1.-smoothstep(0.,12.,p.z)),0);
     vec2 base=mix(p.xy,g[id].facet.zw,smoothstep(0.,12.,p.z));
     deposit(base+vec2(.763,-.646)*(2.2+1.64*p.z),mass/(1.+.06*p.z),1);

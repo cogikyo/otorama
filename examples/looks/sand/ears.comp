@@ -8,6 +8,8 @@ shared vec4 energy[192];
 shared vec4 balance[192];
 shared vec2 attackLow[192];
 shared float glide[48];
+shared uint loudest;
+shared int winner;
 
 vec4 modes(ivec2 notes) {
     vec2 hz = 30.*pow(vec2(600.), (vec2(notes)+.5)/192.);
@@ -46,24 +48,29 @@ bool peak(int j) {
     return steady[j]>=steady[(j+191)%192] && steady[j]>steady[(j+1)%192] && steady[j]>.00018;
 }
 
-void chord() {
-    int a=0, b=0;
-    float high=0., other=0., incumbent=0.;
-    for(int j=0;j<192;j++) {
-        if(peak(j) && steady[j]>high) {
-            a=j;
-            high=steady[j];
-        }
-        if(abs(j-pair.x)<=2) incumbent=max(incumbent,steady[j]);
+int strongest(int j, bool eligible) {
+    if(j==0) {
+        loudest=0u;
+        winner=192;
     }
-    if(high==0.) return;
-    b=a;
-    for(int j=0;j<192;j++) {
-        if(peak(j) && abs(j-a)>=5 && steady[j]>=.18*high && steady[j]>other) {
-            other=steady[j];
-            b=j;
-        }
-    }
+    barrier();
+    uint level=floatBitsToUint(steady[j]);
+    if(eligible) atomicMax(loudest,level);
+    barrier();
+    if(eligible && level==loudest) atomicMin(winner,j);
+    barrier();
+    int band=winner;
+    barrier();
+    return band;
+}
+
+void chord(int a, int b) {
+    if(a==192) return;
+    float high=steady[a];
+    if(b==192 || steady[b]<.18*high) b=a;
+    float incumbent=0.;
+    for(int j=max(0,pair.x-2);j<=min(191,pair.x+2);j++)
+        incumbent=max(incumbent,steady[j]);
     bool change=abs(a-pair.x)>3 || abs(b-pair.y)>6;
     float threshold=mix(.00031,.008,smoothstep(.012,.064,floorLevel));
     bool strong=high>2.4*incumbent+threshold;
@@ -79,13 +86,17 @@ void chord() {
 
 void clamps() {
     bool moved=false;
-    bool changed=false;
+    bool changed=uStep==0;
     for(int i=0;i<16;i++) {
         vec2 w=uWindowInfo[i].xy;
         changed=changed || info[i].x!=w.x;
         moved=moved || boxes[i]!=uWindows[i] || info[i]!=w;
         boxes[i]=uWindows[i];
         info[i]=w;
+    }
+    quiet=moved ? 0 : min(quiet+1,90);
+    if(!changed) return;
+    for(int i=0;i<16;i++) {
         slots[i]=-1;
         for(int j=0;j<uCount;j++)
             if(owners[i]==uWindowInfo[j].x) slots[i]=j;
@@ -102,20 +113,17 @@ void clamps() {
             slots[vacant]=j;
         }
     }
-    quiet=moved ? 0 : min(quiet+1,90);
-    if(changed) {
-        float total=0.;
-        float span[16];
-        for(int i=0;i<16;i++) {
-            span[i]=slots[i]<0 ? 0. : dot(boxes[slots[i]].zw,vec2(3840.,2160.))+80.;
-            total+=span[i];
-        }
-        float density=min(7.2,144000./max(1.,total));
-        float length=0.;
-        for(int i=0;i<16;i++) {
-            length+=span[i];
-            ends[i]=int(round(length*density));
-        }
+    float total=0.;
+    float span[16];
+    for(int i=0;i<16;i++) {
+        span[i]=slots[i]<0 ? 0. : dot(boxes[slots[i]].zw,vec2(3840.,2160.))+80.;
+        total+=span[i];
+    }
+    float density=min(7.2,144000./max(1.,total));
+    float length=0.;
+    for(int i=0;i<16;i++) {
+        length+=span[i];
+        ends[i]=int(round(length*density));
     }
 }
 
@@ -180,6 +188,9 @@ void main() {
     int j=int(gl_LocalInvocationIndex);
     measure(j);
     barrier();
+    bool eligible=peak(j);
+    int a=strongest(j,eligible);
+    int b=strongest(j,eligible && abs(j-a)>=5);
     for(int s=96;s>=3;s/=2) {
         if(j<s) {
             energy[j]+=energy[j+s];
@@ -213,7 +224,7 @@ void main() {
         struck=0;
     }
     rest=strength<.001 ? min(90,rest+1) : 0;
-    if(held>=30 && rest==0) chord();
+    if(held>=30 && rest==0) chord(a,b);
     crossing=min(1.,float(held)/(.385*60.));
     floorLevel+=.015*(strength-floorLevel);
     drive+=.16*(strength/(strength+.195)-drive);
