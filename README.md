@@ -183,6 +183,7 @@ Turning up the volume won't change the choice.
 
 The current look stays on a first listen, repeat, seek or mid-song start.
 It also stays if the sound doesn't match or the new look isn't ready in the first two seconds.
+Even on a familiar song, a busy GPU or first-time shader compilation can leave too little time for the first automatic switch.
 
 Only screens using the default `look` switch automatically.
 Screens named in `outputs` keep their looks, and automatic switches preserve `ctl set` and `ctl delay`.
