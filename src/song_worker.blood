@@ -226,7 +226,8 @@ priv fn watch(fd: i32, bus: u64, player: str) needs { Link, Bus, std.Unsafe, std
         let notice = Notice {}
         if s.listen is .Some(l) {
             notice.cue = cue(l)
-            if s.cookie == 0 { notice.selection = selection(l) }
+            notice.selection = selection(l)
+            if s.cookie != 0 { notice.selection.confirmed_until = 0 }
         }
         if notice.cue.drop != s.last.cue.drop || notice.cue.expires >= s.last.cue.expires + 50_000_000 ||
             notice.selection != s.last.selection {

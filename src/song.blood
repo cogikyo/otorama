@@ -203,6 +203,7 @@ priv fn gap(mut l: Listen) {
 }
 
 priv fn push(mut l: Listen, block: otorama.spectrum.Energy) {
+    if !block.select { l.deadline = 0 }
     if block.count == 0 || (l.last != 0 && block.start != l.last) { gap(mut l) }
     for i in 0..block.count {
         let at = block.start + i * HOP
@@ -218,7 +219,7 @@ priv fn push(mut l: Listen, block: otorama.spectrum.Energy) {
         }
         if n % 20 != 0 { continue }
         if l.saved is .Some(song) {
-            if block.select && l.last < l.deadline && l.recording.is_some() {
+            if l.last < l.deadline && l.recording.is_some() {
                 let start = l.sample.opening(song, l.last, l.hint)
                 if start != 0 { l.deadline = std.num.min(l.deadline, start + OPENING) }
                 l.expires = if start != 0 && l.opening != 0 && start <= l.opening + 40_000_000 && l.opening <= start + 40_000_000 {
@@ -244,13 +245,15 @@ priv fn push(mut l: Listen, block: otorama.spectrum.Energy) {
 @repr(C) @derive(Copy, Eq)
 pub struct Selection {
     pub start: u64 = 0
-    pub expires: u64 = 0
+    pub deadline: u64 = 0
+    pub confirmed_until: u64 = 0
     pub score: u8 = 0
 }
 
 priv fn selection(l: Listen) -> Selection {
-    if l.last < l.expires && l.recording.is_some() && l.saved is .Some(song) {
-        return Selection { start: l.hint, expires: l.expires, score: song.score }
+    if l.last != 0 && l.last < l.deadline && l.recording.is_some() && l.saved is .Some(song) {
+        let confirmed_until = if l.last < l.expires { l.expires } else { 0 }
+        return Selection { start: l.hint, deadline: l.deadline, confirmed_until, score: song.score }
     }
     Selection {}
 }

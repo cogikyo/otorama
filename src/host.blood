@@ -358,12 +358,14 @@ priv fn command(mut h: Host, move request: otorama.control.Request, busy: bool) 
 }
 
 @derive(Copy, Eq)
-priv enum Work { Idle, Compile, Upload, Switch }
+priv enum Work { Idle, Compile, Upload, Opening, Switch }
 
 priv fn suggest(mut h: Host, now: u64) -> Option<Switch> {
     let .Some(c) = h.songs else { return .None }
     let pick = c.selection
-    if pick.start <= h.boundary || now >= pick.expires { return .None }
+    if pick.start <= h.boundary || now >= pick.deadline { return .None }
+    let (last, _) = h.analysis.activity(now)
+    if last <= pick.start { return .None }
     h.boundary = pick.start
     if h.pending.is_some() || h.server.deadline().is_some() || h.watch.deadline().is_some() ||
         !h.failed.is_empty() || !h.disabled.is_empty() { return .None }
@@ -389,7 +391,7 @@ priv fn current(mut h: Host, switch: Option<Switch>) -> bool needs { std.sys.Clo
     }
     let poll = std.os.poll_batch(h.server.fd(), std.os.POLLIN)
     if (std.os.Libc.poll(mut poll, std.ffi.CNfds.from_u64(1), 0) ?? -1) != 0 { return false }
-    ready.start == pick.start && std.sys.Clock.now() < ready.expires
+    ready.start == pick.start && std.sys.Clock.now() < ready.confirmed_until
 }
 
 priv fn warn_startup(h: Host, work: Work) needs { std.Unsafe, std.sys.Stdio } {
@@ -405,6 +407,8 @@ priv fn warn_startup(h: Host, work: Work) needs { std.Unsafe, std.sys.Stdio } {
 
 priv fn drive(mut h: Host, work: Work) -> Option<Switch> needs { Platform } fails { DisplayError } {
     let busy = work != .Idle
+    let switching = work == .Opening || work == .Switch
+    let compiled = false
     try {
         loop {
             if Wl.pending(h.display.handle) < 0 { fail DisplayError { reason: "Wayland dispatch failed" } }
@@ -415,7 +419,6 @@ priv fn drive(mut h: Host, work: Work) -> Option<Switch> needs { Platform } fail
             let now = std.sys.Clock.now()
             let control = (h.server.deadline() ?? std.u64.MAX) <= now
             let audio = false
-            let compiled = false
             for e in h.events {
                 if e.token == CONTROL { control = true }
                 if e.token == CAPTURE { audio = true }
@@ -425,11 +428,11 @@ priv fn drive(mut h: Host, work: Work) -> Option<Switch> needs { Platform } fail
             }
             h.events.clear()
             if control {
-                if h.server.next(now)? is .Some(request) { command(mut h, move request, busy && work != .Switch)? }
+                if h.server.next(now)? is .Some(request) { command(mut h, move request, busy && !switching)? }
             }
             if outputs(mut h.display)? {
                 if work == .Upload { h.reload = true }
-                if work == .Switch { h.boundary = now }
+                if switching { h.boundary = now }
                 reconcile(mut h, .None)?
             }
             let next = std.u64.MAX
@@ -448,7 +451,13 @@ priv fn drive(mut h: Host, work: Work) -> Option<Switch> needs { Platform } fail
                 warn_startup(h, work)
             }
             next = std.num.min(next, h.first_frame)
-            if busy && compiled { return .None }
+            if busy && compiled {
+                if work != .Opening || h.hidden || h.reload || h.watch.deadline().is_some() { return .None }
+                let .Some(c) = h.songs else { return .None }
+                let pick = c.selection
+                if pick.start != h.boundary || now >= pick.deadline || now < pick.confirmed_until { return .None }
+                next = std.num.min(next, pick.deadline)
+            }
             if !busy && (!h.hidden || h.scene.looks.is_empty()) {
                 let edit = h.watch.deadline() ?? std.u64.MAX
                 if h.reload || edit <= now { return .None }
@@ -508,7 +517,7 @@ priv fn reload(mut h: Host, switch: Option<Switch>) needs { Platform, std.tasks.
                 (move watch, move result)
             }
         }
-        let status = try drive(mut h, if automatic { .Switch } else { .Compile })
+        let status = try drive(mut h, if automatic { .Opening } else { .Compile })
         (move status, std.tasks.Task.join_ok(move task))
     }
     let ready = match move loaded {
