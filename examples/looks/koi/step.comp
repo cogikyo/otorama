@@ -248,7 +248,8 @@ void glide(int n,bool spawn) {
     speed *= lively;
     if (n>=3) speed=112.+speed*.91;
     f.speed=mix(f.speed,speed,1.-exp(-dt/(.29-.05*band)));
-    if (wide) {
+    bool openWater=wide && n<3;
+    if (openWater) {
         vec2 target = aim(n,f);
         target.x += 310.*pan[n];
         vec2 away=f.pos-source;
@@ -276,7 +277,7 @@ void glide(int n,bool spawn) {
         track[n]=path;
         reach=(63.+1.63*path.width)*vec3(1.,.93,.89)[band]*(n>=3 ? .68 : 1.);
     }
-    float size=mix(pose[n].z,reach,spawn && !wide ? 1. : 1.-exp(-dt/(wide ? .39 : .16)));
+    float size=mix(pose[n].z,reach,spawn && !openWater ? 1. : 1.-exp(-dt/(openWater ? .39 : .16)));
     course[n][cursor]=f.heading;
     float bank=(.57-stereo)*1.23+f.turn*.35+.28*sin(f.swim*1.25);
     float roll=mix(pose[n].w,.76*tanh(bank*1.6),1.-exp(-dt/.28));
@@ -360,22 +361,22 @@ void main() {
             quiet=2.21;
             awake=0.;
         }
-        swimmers=wide ? 3 : 6;
+        swimmers=0;
         if (awake>0. || uStep==0) {
             cursor=(cursor+1)%92;
             shoal=clamp(shoal+(wide ? -3.2 : 2.3)*(uStep==0 ? 1. : uDt),0.,1.);
+            swimmers=shoal>0. ? 6 : 3;
             for (int n=0;n<swimmers;n++) {
                 bool spawn=pose[n].z==0.;
                 if (spawn) seed(n);
                 glide(n,spawn);
             }
-            if (wide)
-                for (int n=3;n<6;n++) stroke[n].w=smoothstep(0.,1.,shoal)*awake;
+            for (int n=swimmers;n<6;n++) stroke[n].w=0.;
         }
         uInstances[0]=shoal>0. ? 6u : stroke[0].z<1. ? 3u : 2u;
         uInstances[1]=stroke[0].z>0. ? 1u : 0u;
     }
     memoryBarrierBuffer();
     barrier();
-    if (i<swimmers && (awake>0. || uStep==0)) bend(i);
+    if (i<swimmers) bend(i);
 }

@@ -62,6 +62,7 @@ void turnAt(int n,inout Course path,vec2 dir) {
     path.b=path.a+dir*(span-min(span*.25,.5*room(lane)));
     path.next=lane;
     path.after=-dir;
+    if (wide) return;
     float best=-1e5;
     for (int k=0;k<canalCount;k++) {
         vec4 branch=canals[k];
@@ -156,7 +157,7 @@ vec4 run(Course path,float back) {
 }
 
 void navigate(int n,inout Fish f,inout Course path,float dt,bool spawn) {
-    if (changed || spawn) {
+    if (!wide && (changed || spawn)) {
         bool current=false;
         bool next=false;
         for (int i=0;i<canalCount;i++) {
@@ -173,7 +174,7 @@ void navigate(int n,inout Fish f,inout Course path,float dt,bool spawn) {
     float rate=mix(.61,1.,smoothstep(16.,112.,gap));
     float pass=0.;
     vec2 dir=(path.b-path.a)/span;
-    for (int j=0;j<6;j++) {
+    for (int j=wide ? 3 : 0;j<6;j++) {
         if (j==n || track[j].lane!=path.lane) continue;
         float ahead=dot(pose[j].xy-f.pos,dir);
         float space=pose[j].z+pose[n].z;
