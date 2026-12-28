@@ -444,7 +444,7 @@ priv fn calm(src: Source, value: toml.Value) -> Calm fails { Error } {
 
 priv fn Watch.palette(mut w: Watch, src: Source, key: str, name: str, mut colors: Map<str, Value>) -> Source needs { std.sys.Fs } fails { Error } {
     let file = std.path.join(std.path.parent(src.path) ?? "", name)
-    let bytes = read_file(mut w, file) catch { Error { message } => fail src.error(key, message) }
+    let bytes = read_file(mut w, file, .Palette) catch { Error { message } => fail src.error(key, message) }
     let (palette, origin) = document(file, bytes)?
     add_colors(mut colors, origin, "", palette)?
     origin
@@ -519,7 +519,7 @@ priv fn Watch.locate(mut w: Watch, lib: Library, id: str) -> str needs { std.sys
 pub fn Watch.load(mut w: Watch, lib: Library, choice: str, selected: str) -> Scene needs { Files } fails { Error } {
     if !choice.is_empty() && !valid(choice) { fail Error { message: "expected a look folder name" } }
     let path = if lib.optional && !w.exists(lib.scene)? { "${lib.data}/config.toml" } else { lib.scene.clone() }
-    let (doc, src) = document(path, read_file(mut w, path)?)?
+    let (doc, src) = document(path, read_file(mut w, path, .Other)?)?
     let colors: Map<str, Value> = Map.new()
     if doc.get("colors") is .Some(table) { add_colors(mut colors, src, "colors", table)? }
     if doc.get("palette") is .Some(value) {

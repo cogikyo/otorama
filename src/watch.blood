@@ -8,12 +8,18 @@ priv const MASK_ADD: u32 = 0x20000000
 priv const DEBOUNCE_NS: u64 = 40_000_000
 priv const MAX_FILE: u64 = 1_048_576
 
-priv struct Interest { wd: i32, name: str }
+@derive(Copy, Eq)
+priv enum Input { Palette, Other }
+
+priv struct Interest { wd: i32, name: str, input: Input }
+
+@derive(Copy)
+priv struct Edit { due: u64, input: Input }
 
 pub linear struct Watch {
     priv handles: std.sys.LinuxWatchHandles
     priv files: Vec<Interest>
-    priv due: Option<u64> = .None
+    priv edit: Option<Edit> = .None
 }
 
 pub fn Watch.open() -> Watch needs { std.sys.Fs } fails { Error } {
@@ -28,24 +34,32 @@ pub fn Watch.close(move w: Watch) needs { std.sys.Fs } {
 
 pub fn Watch.fd(w: Watch) -> i32 { w.handles.ifd }
 
-pub fn Watch.deadline(w: Watch) -> Option<u64> { w.due }
+pub fn Watch.deadline(w: Watch) -> Option<u64> {
+    if w.edit is .Some(e) { .Some(e.due) } else { .None }
+}
 
-priv fn Watch.changed(w: Watch, events: [u8]) -> bool {
+pub fn Watch.palette_only(w: Watch) -> bool { w.edit is .Some(e) && e.input == .Palette }
+
+priv fn Watch.changed(w: Watch, events: [u8]) -> Option<Input> {
     let at: u64 = 0
+    let input: Option<Input> = .None
     while at + 16 <= events.len() {
         let wd = std.bytes.load_i32_le(events, at)
         let mask = std.bytes.load_u32_le(events, at + 4)
         let size = std.bytes.load_u32_le(events, at + 12).to_u64()
         at += 16
-        if mask & INVALIDATED != 0 || at + size > events.len() { return true }
+        if mask & INVALIDATED != 0 || at + size > events.len() { return .Some(.Other) }
         if size == 0 { continue }
         let end = std.bytes.find_byte(events, at, at + size, 0)
         for f in w.files {
-            if wd == f.wd && std.bytes.eq(events[at..end], f.name) { return true }
+            if wd != f.wd || !std.bytes.eq(events[at..end], f.name) { continue }
+            if f.input == .Other { return .Some(.Other) }
+            input = .Some(.Palette)
+            break
         }
         at += size
     }
-    false
+    input
 }
 
 pub fn Watch.drain(mut w: Watch, now_ns: u64) needs { std.sys.Fs } {
@@ -53,22 +67,31 @@ pub fn Watch.drain(mut w: Watch, now_ns: u64) needs { std.sys.Fs } {
     for _ in 0..4 {
         let n = std.sys.pal_watch_linux_read(w.fd(), mut buf)
         if n <= 0 { return }
-        if w.changed(buf[0..n.to_u64()]) { w.due = .Some(now_ns + DEBOUNCE_NS) }
+        if w.changed(buf[0..n.to_u64()]) is .Some(change) {
+            let input = if w.edit is .Some(e) && e.input == .Other { Input.Other } else { change }
+            w.edit = .Some(Edit { due: now_ns + DEBOUNCE_NS, input })
+        }
     }
 }
 
 pub fn Watch.add(mut w: Watch, dir: str, name: str) needs { std.sys.Fs } fails { Error } {
+    w.register(dir, name, .Other)?
+}
+
+priv fn Watch.register(mut w: Watch, dir: str, name: str, input: Input) needs { std.sys.Fs } fails { Error } {
     let mask = if name.is_empty() { SELF } else { SELF | CHILDREN }
     let wd = std.sys.pal_watch_linux_add_watch(w.fd(), dir, mask | ONLY_DIR | MASK_ADD)
     if wd < 0 { fail Error { message: "$dir:1: cannot watch directory; check permissions and inotify limits" } }
     if name.is_empty() { return }
-    for f in w.files {
-        if wd == f.wd && name == f.name { return }
+    for f in mut w.files {
+        if wd != f.wd || name != f.name { continue }
+        if input == .Other { f.input = .Other }
+        return
     }
-    w.files.push(Interest { wd, name: name.clone() })
+    w.files.push(Interest { wd, name: name.clone(), input })
 }
 
-priv fn Watch.track(mut w: Watch, path: str) needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+priv fn Watch.track(mut w: Watch, path: str, input: Input) needs { std.sys.Fs } fails { Error, std.sys.IoError } {
     let dir = if path.starts_with("/") { "/" } else { "." }
     let todo = path.split("/")
     todo.reverse()
@@ -81,16 +104,16 @@ priv fn Watch.track(mut w: Watch, path: str) needs { std.sys.Fs } fails { Error,
             dir = next
             continue
         }
-        if todo.is_empty() { w.add(dir, name)? }
+        if todo.is_empty() { w.register(dir, name, input)? }
         let stat = std.sys.Fs.stat(next) catch {
             std.sys.IoError { kind: .NotFound, .. } => {
-                w.add(dir, name)?
+                w.register(dir, name, input)?
                 std.sys.Fs.stat(next)?
             }
             e => fail e
         }
         if stat.kind == .Symlink {
-            w.add(dir, name)?
+            w.register(dir, name, input)?
             links += 1
             if links > 40 { fail Error { message: "$path:1: too many symbolic links" } }
             let target = std.sys.Fs.read_link(next)?
@@ -108,9 +131,9 @@ priv fn Watch.track(mut w: Watch, path: str) needs { std.sys.Fs } fails { Error,
     }
 }
 
-priv fn read_file(mut w: Watch, path: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { Error } {
+priv fn read_file(mut w: Watch, path: str, input: Input) -> std.bytes.Bytes needs { std.sys.Fs } fails { Error } {
     try {
-        w.track(path)?
+        w.track(path, input)?
         std.sys.Fs.read_regular_bounded(path, MAX_FILE)?
     } catch {
         std.sys.IoError { kind, .. } => fail Error { message: "$path:1: $kind; expected a regular file of at most 1 MiB" }
@@ -127,7 +150,7 @@ priv fn shader_error(path: str, bytes: [u8], at: u64) -> Error {
 }
 
 pub fn Watch.exists(mut w: Watch, path: str) -> bool needs { std.sys.Fs } fails { Error } {
-    w.track(path) catch {
+    w.track(path, .Other) catch {
         std.sys.IoError { kind: .NotFound, .. } => return false
         std.sys.IoError { kind, .. } => fail Error { message: "$path: $kind" }
         _ => ?
@@ -136,7 +159,7 @@ pub fn Watch.exists(mut w: Watch, path: str) -> bool needs { std.sys.Fs } fails 
 }
 
 pub fn Watch.header(mut w: Watch, path: str) -> str needs { std.sys.Fs } fails { Error } {
-    let data = read_file(mut w, path)?
+    let data = read_file(mut w, path, .Other)?
     let code = data.to_str() catch { std.Malformed { at } => fail shader_error(path, data, at) }
     if code.contains("\0") { fail shader_error(path, data, code.find("\0") ?? 0) }
     code
