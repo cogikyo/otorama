@@ -314,6 +314,21 @@ void main() {
 
 Lines this thin need more pixels to judge. Press Ctrl+C and restart the preview with `--size 1920x1080`.
 
+To follow the [album colors](look-format.md#album-colors) instead of `low` and `high`, replace the `tint` line in `main.frag`:
+
+```glsl
+vec3 tint = gradient(uAlbum[1], uAlbum[3], uv.y);
+```
+
+`uAlbum` holds five colors from darkest to lightest.
+The studio uses the defaults here (blue bass and orange treble), not your scene.
+Restart the preview with `--cover art.jpg` to take the colors from an image.
+
+On the desktop, set `album0` through `album4` in your [scene's `colors` table or palette file](../README.md#save-a-scene).
+This works without song memory.
+With optional [song palettes](../README.md#choose-colors-by-song), the gradient shifts over four seconds when Otorama recognizes a saved song.
+**Enabling song palettes keeps a listening history on disk.**
+
 ## 7. Come to rest
 
 When the music stops, Otorama keeps drawing for `settle_s` seconds and then stops completely.
