@@ -1,5 +1,6 @@
 namespace otorama.spectrum
 
+pub const GAP_NS: u64 = 51_000_000
 priv const STRIDE: u64 = 240
 priv const PCM: u64 = 65536
 priv const TICKS: u64 = 512
@@ -256,7 +257,7 @@ pub fn Analysis.push(mut a: Analysis, pcm: [f32], end: u64) {
 }
 
 pub fn Analysis.age(mut a: Analysis, now: u64) {
-    if a.last != 0 && now > a.last + 51000000 { silence(mut a, stamp(a, now) + 1, true) }
+    if a.last != 0 && now > a.last + GAP_NS { silence(mut a, stamp(a, now) + 1, true) }
 }
 
 priv fn time_ns(sample: u64, round_up: bool) -> u64 {
@@ -364,7 +365,7 @@ priv fn centered(a: Analysis, tick: u64, s: u64, mut out: Vec<f32>) {
 }
 
 pub fn Sound.read(mut sound: Sound, a: Analysis, now: u64, lead: u64, dt: f32, step: bool, inputs: u32, period: f32) {
-    sound.drop = if now > a.last + 51_000_000 { 0.0 } else { a.cue.value(now, lead) }
+    sound.drop = if now > a.last + GAP_NS { 0.0 } else { a.cue.value(now, lead) }
     if a.last == 0 || now < a.origin { return }
     let s = stamp(a, now.saturating_sub(lead))
     let t = stamp(a, now)
