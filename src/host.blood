@@ -129,16 +129,29 @@ priv fn paint(mut h: Host, samples: bool) -> (u64, bool) needs { Wl, std.Unsafe,
             dispose(h.renderer, move pane)
             continue
         }
-        if configure(mut h.panes[i].layer)? {
-            h.panes[i].surface = .Some(h.renderer.surface(h.panes[i].layer.window)?)
-        }
         i += 1
     }
     for pane in mut h.panes {
-        if pane.layer.callback != 0 { continue }
-        let .Some(surface) = pane.surface else { continue }
         let look = h.scene.looks[pane.index]
         let wait = h.delay.saturating_sub(pane.period)
+        let cutoff = now.saturating_sub(wait)
+        let overdue = pane.layer.callback != 0 && now >= pane.due + pane.interval
+        if configure(mut pane.layer)? {
+            pane.surface = .Some(h.renderer.surface(pane.layer.window)?)
+        }
+        let pending = pane.dirty && pane.layer.callback != 0
+        if overdue || pending {
+            let (last, _) = h.analysis.activity(cutoff)
+            if last != 0 && last + std.num.max(look.settle, pane.interval) > cutoff {
+                waiting = waiting || pending
+            } else if overdue {
+                pane.dirty = pane.dirty || (pane.playing && !look.keep)
+                pane.playing = false
+                pane.last = std.num.max(pane.last, last)
+            }
+        }
+        if pane.layer.callback != 0 { continue }
+        let .Some(surface) = pane.surface else { continue }
         if !samples && !pane.dirty && pane.due > now {
             let wake = deadline(pane, h.renderer.live.plans[pane.index], look.hz, wait)
             if wake > now {
@@ -146,7 +159,6 @@ priv fn paint(mut h: Host, samples: bool) -> (u64, bool) needs { Wl, std.Unsafe,
                 continue
             }
         }
-        let cutoff = now.saturating_sub(wait)
         let (last, due) = h.analysis.activity(cutoff)
         let active = last != 0 && (last > pane.last || last + look.settle > cutoff)
         if (!pane.playing || pane.dirty) && (active || (pane.dirty && look.keep)) &&
@@ -445,7 +457,7 @@ priv fn drive(mut h: Host, work: Work) -> Option<Switch> needs { Platform } fail
                 let samples = capture(mut h, audio, now)?
                 let (due, waiting) = paint(mut h, samples)?
                 next = std.num.min(due, h.retry)
-                moving = waiting || h.panes.any({ p => p.playing || (p.dirty && p.layer.callback != 0) })
+                moving = waiting || h.panes.any({ p => p.playing })
             }
             next = std.num.min(next, watch_windows(mut h.desk, mut h.poll, now, moving, h.scene.calm.is_some() || h.inputs & 32 != 0)?)
             if now >= h.first_frame {
