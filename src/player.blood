@@ -144,7 +144,7 @@ priv fn pace(mut pane: Pane, scene: otorama.config.Scene, now: u64) {
 
 priv fn play(
     mut pane: Pane, r: otorama.render.Renderer, surface: otorama.render.Surface, display: Display,
-    scene: otorama.config.Scene, analysis: otorama.spectrum.Analysis, engine: otorama.spectrum.Engine,
+    scene: otorama.config.Scene, glide: otorama.config.Glide, analysis: otorama.spectrum.Analysis, engine: otorama.spectrum.Engine,
     now: u64, lead: u64, desk: Desk, active: bool, next: u64,
 ) -> u64 needs { Wl, std.Unsafe, otorama.render.Egl, otorama.render.Gl } fails { DisplayError, otorama.render.Error } {
     let cutoff = now.saturating_sub(lead)
@@ -179,7 +179,7 @@ priv fn play(
         if scene.calm.is_some() { pane.occupied = windows.count > 0 }
     }
     if between {
-        steps(mut player, r, index, look, scene.album, analysis, cutoff, lead, windows)
+        steps(mut player, r, index, look, glide, analysis, cutoff, lead, windows)
         otorama.render.flush()?
         pane.player = .Some(move player)
         return deadline(pane, plan, look.hz, lead)
@@ -191,7 +191,7 @@ priv fn play(
         player.stage.still(plan, look.keep, pane.level)
     } else {
         let interval = if pane.playing { previous } else { pane.interval }
-        draw(mut player, r, index, look, scene.album, analysis, engine, now, lead, windows, active, pane.playing, interval, pane.last)
+        draw(mut player, r, index, look, glide, analysis, engine, now, lead, windows, active, pane.playing, interval, pane.last)
         player.stage.finish(plan, look.glow, pane.level)
     }
     if active || player.stage.fading() {
@@ -208,7 +208,7 @@ priv fn play(
 }
 
 priv fn steps(
-    mut player: Player, r: otorama.render.Renderer, index: u64, look: otorama.config.Look, album: [f32],
+    mut player: Player, r: otorama.render.Renderer, index: u64, look: otorama.config.Look, glide: otorama.config.Glide,
     analysis: otorama.spectrum.Analysis, cutoff: u64, lead: u64, windows: otorama.render.Windows,
 ) needs { otorama.render.Gl } {
     let due = cutoff.saturating_sub(player.anchor) * look.hz / 1_000_000_000 + 1
@@ -224,14 +224,14 @@ priv fn steps(
             time: seconds(stamp.saturating_sub(player.start)), dt, step: player.count.to_i32(), lead: seconds(lead)
         }
         player.sound.read(analysis, stamp + lead, lead, dt, true, r.live.plans[index].step, dt)
-        r.run(index, mut player.stage, look, .Step, clock, player.sound, windows, album)
+        r.run(index, mut player.stage, look, .Step, clock, player.sound, windows, glide.colors(stamp + lead))
         player.count += 1
         player.tick += 1
     }
 }
 
 priv fn draw(
-    mut player: Player, r: otorama.render.Renderer, index: u64, look: otorama.config.Look, album: [f32],
+    mut player: Player, r: otorama.render.Renderer, index: u64, look: otorama.config.Look, glide: otorama.config.Glide,
     analysis: otorama.spectrum.Analysis, engine: otorama.spectrum.Engine, now: u64, lead: u64,
     windows: otorama.render.Windows, active: bool, playing: bool, interval: u64, last: u64,
 ) needs { otorama.render.Gl } {
@@ -247,15 +247,15 @@ priv fn draw(
     let clock = otorama.render.Clock { time: 0.0, dt: 0.0, step: 0, lead: seconds(lead) }
     if first && look.passes.any({ p => p.phase == .Init }) {
         player.sound.read(analysis, now, lead, 0.0, false, plan.init, seconds(interval))
-        r.run(index, mut player.stage, look, .Init, clock, player.sound, windows, album)
+        r.run(index, mut player.stage, look, .Init, clock, player.sound, windows, glide.colors(now))
     }
     if (first || active) && plan.steps {
-        steps(mut player, r, index, look, album, analysis, cutoff, lead, windows)
+        steps(mut player, r, index, look, glide, analysis, cutoff, lead, windows)
     }
     clock.step = player.count.saturating_sub(1).to_i32()
     clock.time = seconds(cutoff.saturating_sub(player.start))
     clock.dt = seconds(elapsed)
     player.sound.read(analysis, now, lead, clock.dt, false, plan.draw, seconds(interval))
     if plan.draw & 16 != 0 { player.sound.detail(engine, cutoff, interval) }
-    r.run(index, mut player.stage, look, .Draw, clock, player.sound, windows, album)
+    r.run(index, mut player.stage, look, .Draw, clock, player.sound, windows, glide.colors(now))
 }

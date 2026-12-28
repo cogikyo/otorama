@@ -38,6 +38,12 @@ If more are due, discard the backlog and run one step at the current speaker tim
 After `settle_s`, clear once or keep the last picture, then stop drawing and polling windows.
 Wake for sound, edits, commands or display changes.
 
+With [song palettes](README.md#choose-colors-by-song), wait for the opening or ongoing audio matcher to confirm a saved map, even mid-song without a drop.
+Use the same split as two automatic looks: scores 0–178 choose the first palette and 179–255 the second.
+Keep the scene's album colors until the first match, then hold the last choice between matches.
+Share one four-second [album color glide](docs/look-format.md#album-colors) across screens, independent of look switches and speaker delay.
+Retarget from the current colors and count elapsed time at rest without extending `settle_s`.
+
 ## Desktop
 
 Use a full-screen `bottom` layer with namespace `otorama`, exclusive zone −1, no keyboard interaction and an empty, non-null input region.

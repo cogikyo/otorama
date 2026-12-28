@@ -153,7 +153,7 @@ player = "spotify"
 
 Use the exact part of your player's MPRIS bus name after `org.mpris.MediaPlayer2.`.
 Otorama reads that player only and disconnects while hidden.
-It never starts the player or controls playback.
+It never starts the player, controls playback or fetches cover art.
 
 Start Otorama before playback and use the same audio output as the player.
 Play a song of 1 to 20 minutes from start to finish without pausing, skipping, seeking, changing audio outputs or losing capture.
@@ -189,3 +189,38 @@ Only screens using the default `look` switch automatically.
 Screens named in `outputs` keep their looks, and automatic switches preserve `ctl set` and `ctl delay`.
 Use `ctl look NAME` to take over all selected screens and `ctl reload` to return to the scene.
 Omit `looks` to remember drops without switching.
+
+### Choose colors by song
+
+Add `palettes` to `[songs]` to change [album colors](docs/look-format.md#album-colors) on all screens.
+**Enabling `[songs]` keeps a [listening history](#remember-drops) on disk.**
+`palettes` works independently of `looks` and needs no default `look`.
+
+```toml
+[songs]
+player = "spotify"
+palettes = ["calm.toml", "loud.toml"]
+```
+
+Use two paths relative to your scene file.
+Give each file exactly five `#RRGGBB` colors, `album0` through `album4`, in any order.
+For example, in `calm.toml`:
+
+```toml
+album0 = "#101d39"
+album1 = "#315791"
+album2 = "#3b9da6"
+album3 = "#88d9bc"
+album4 = "#e3f6dd"
+```
+
+Otorama starts with the scene's album colors.
+When the live sound matches a saved song, even partway through, the colors glide to the chosen palette over four seconds.
+Lower [energy scores](#choose-looks-by-song) select the first file, higher scores the second.
+A first listen, mismatch, pause or seek alone leaves the current choice in place.
+Otorama watches both files and applies edits immediately.
+Removing `palettes` restores the scene's colors.
+
+Only Corona, Slipstream, Sand and Lightwell use album colors, and Lightwell uses them only to tint its warm light.
+Corona keeps a `ctl set` value for `vag_blu_1` but ignores it while the album colors differ from the [built-in defaults](docs/look-format.md#album-colors).
+Colors keep following songs under `ctl look` without changing looks, parameters or speaker delay.

@@ -324,6 +324,11 @@ Otorama and the studio sort them by OKLab lightness, from `uAlbum[0]` (darkest) 
 Set `album0` through `album4` in the scene's colors or palette file in any order.
 If any is missing, all five fall back to `#11152d`, `#455ab6`, `#55b4b0`, `#f29372` and `#ffe0bb`.
 
+With [song palettes](../README.md#choose-colors-by-song), the desktop changes only `uAlbum`, leaving named colors in `params` alone.
+The host pairs swatches by lightness rank and mixes them in OKLab with smoothstep over four seconds.
+Read `uAlbum` directly in `step` or `draw` to follow the glide.
+All screens share the same transition, which continues through rest without requesting frames.
+
 ## Output and finish
 
 `stage` is RGBA16F and is cleared once before each `draw` list.
@@ -373,6 +378,7 @@ On an error it keeps the previous version, or fails if there isn't one.
 **These edits keep the look's state:**
 
 - parameter values of the same type
+- album colors and song palettes
 - `glow`, `settle_s` and `still`
 - adding, changing or removing `max_fps` or `[calm]` in the scene
 - shaders used only by raster passes in `draw`, if storage layouts don't change

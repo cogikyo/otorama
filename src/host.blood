@@ -45,6 +45,7 @@ priv struct Host {
     engine: otorama.spectrum.Engine
     analysis: otorama.spectrum.Analysis
     songs: Option<otorama.songs.Client> = .None
+    glide: otorama.config.Glide = otorama.config.Glide {}
     boundary: u64 = 0
     inputs: u32 = 0
     desk: Desk
@@ -177,7 +178,7 @@ priv fn paint(mut h: Host, samples: bool) -> (u64, bool) needs { Wl, std.Unsafe,
             pane.last = cutoff
             continue
         }
-        let wake = play(mut pane, h.renderer, surface, h.display, h.scene, h.analysis, h.engine, now, wait, h.desk, active, due) catch {
+        let wake = play(mut pane, h.renderer, surface, h.display, h.scene, h.glide, h.analysis, h.engine, now, wait, h.desk, active, due) catch {
             otorama.render.Error { reason, lost, .. } => fail DisplayError { reason, look: look.path.clone(), lost }
             _ => ?
         }
@@ -266,8 +267,12 @@ priv fn capture(mut h: Host, ready: bool, now: u64) -> bool needs { otorama.capt
                 if h.inputs & 16 != 0 { h.engine.push(h.pcm, batch.end_ns) }
             }
             if h.songs.is_some() {
-                let select = !h.scene.rotation.is_empty() && h.scene.choice.is_empty()
+                let select = h.scene.palettes.is_some() || (!h.scene.rotation.is_empty() && h.scene.choice.is_empty())
                 h.songs = otorama.songs.update(move h.songs, mut h.analysis, batch, h.pcm.len() / 2, select)
+                if h.scene.palettes.is_some() && h.songs is .Some(c) &&
+                    (c.selection.confirmed_until > now || c.selection.aligned != 0) {
+                    h.glide.follow(h.scene, c.selection.score, now)
+                }
             }
             batch.reset || !h.pcm.is_empty()
         }
@@ -599,6 +604,7 @@ priv fn reload(mut h: Host, switch: Option<Switch>) needs { Platform, std.tasks.
             h.failed.clear()
             if scene.target != h.scene.target { stop_capture(mut h)? }
             let switched = scene.player != h.scene.player
+            h.glide.load(scene, h.scene)
             h.scene = move scene
             if switched { listen(mut h) }
             retime(mut h)

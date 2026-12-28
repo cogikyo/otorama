@@ -247,15 +247,21 @@ pub struct Selection {
     pub start: u64 = 0
     pub deadline: u64 = 0
     pub confirmed_until: u64 = 0
+    pub aligned: u64 = 0
     pub score: u8 = 0
 }
 
 priv fn selection(l: Listen) -> Selection {
-    if l.last != 0 && l.last < l.deadline && l.recording.is_some() && l.saved is .Some(song) {
-        let confirmed_until = if l.last < l.expires { l.expires } else { 0 }
-        return Selection { start: l.hint, deadline: l.deadline, confirmed_until, score: song.score }
+    let .Some(song) = l.saved else { return Selection {} }
+    let pick = Selection {}
+    if l.last != 0 && l.last < l.deadline && l.recording.is_some() {
+        pick.start = l.hint
+        pick.deadline = l.deadline
+        if l.last < l.expires { pick.confirmed_until = l.expires }
     }
-    Selection {}
+    if l.origin != 0 { pick.aligned = l.since }
+    if pick.start != 0 || pick.aligned != 0 { pick.score = song.score }
+    pick
 }
 
 priv fn cue(l: Listen) -> otorama.spectrum.Cue {

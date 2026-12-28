@@ -7,6 +7,7 @@ pub struct Calm { pub max_fps: u64, pub opacity: f32 }
 
 pub struct Scene {
     pub album: [f32; 15] = [0.0; 15]
+    pub palettes: Option<[[f32; 15]; 2]> = .None
     pub target: str = ""
     pub max_fps: Option<u64> = .None
     pub calm: Option<Calm> = .None
@@ -30,12 +31,16 @@ pub fn Scene.index(s: Scene, output: str) -> Option<u64> {
 
 pub fn Scene.named(s: Scene, output: str) -> bool { s.outputs.contains(output) }
 
-pub fn Scene.pick(s: Scene, score: u8) -> Option<str> {
-    if s.rotation.is_empty() || !s.choice.is_empty() { return .None }
+priv fn rank(score: u8, count: u64) -> u64 {
     let low: u64 = 128
     let high: u64 = 229
     let offset = std.num.clamp(score.to_u64(), low, high) - low
-    let id = s.rotation[offset * s.rotation.len() / (high - low + 1)]
+    offset * count / (high - low + 1)
+}
+
+pub fn Scene.pick(s: Scene, score: u8) -> Option<str> {
+    if s.rotation.is_empty() || !s.choice.is_empty() { return .None }
+    let id = s.rotation[rank(score, s.rotation.len())]
     if s.outputs.get_view("*") is .Some(current) && current != id { return .Some(id.clone()) }
     .None
 }
@@ -118,7 +123,7 @@ pub fn Scene.set(mut s: Scene, name: str, param: str, value: str) fails { Error 
 
 pub fn Scene.inherit(mut s: Scene, old: Scene) -> bool {
     if s.target != old.target || s.max_fps != old.max_fps || s.calm != old.calm ||
-        s.player != old.player || s.rotation != old.rotation ||
+        s.player != old.player || s.rotation != old.rotation || s.palettes != old.palettes ||
         s.album != old.album || s.light != old.light || s.outputs.len() != old.outputs.len() { return false }
     for a in old.adjustments {
         let .Some(i) = s.looks.find_index({ look => look.id == a.look }) else { continue }
@@ -153,11 +158,13 @@ priv fn linear(c: f32) -> f64 {
     if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).pow(2.4) }
 }
 
-priv fn lightness(r: f64, g: f64, b: f64) -> f64 {
+priv fn oklab(r: f64, g: f64, b: f64) -> [f64; 3] {
     let l = (0.4122214708*r + 0.5363325363*g + 0.0514459929*b).cbrt()
     let m = (0.2119034982*r + 0.6806995451*g + 0.1073969566*b).cbrt()
     let s = (0.0883024619*r + 0.2817188376*g + 0.6299787005*b).cbrt()
-    0.2104542553*l + 0.7936177850*m - 0.0040720468*s
+    [0.2104542553*l + 0.7936177850*m - 0.0040720468*s,
+     1.9779984951*l - 2.4285922050*m + 0.4505937099*s,
+     0.0259040371*l + 0.7827717662*m - 0.8086757660*s]
 }
 
 priv fn album(colors: Map<str, Value>) -> [f32; 15] {
@@ -168,7 +175,7 @@ priv fn album(colors: Map<str, Value>) -> [f32; 15] {
     for i in 0..5 {
         let value = if complete { colors.lookup("album$i") } else { rgb(fallback[i]) }
         if value is .Some(.Rgb(r, g, b)) {
-            swatches.push(Swatch { lightness: lightness(linear(r), linear(g), linear(b)), rgb: [r, g, b] })
+            swatches.push(Swatch { lightness: oklab(linear(r), linear(g), linear(b))[0], rgb: [r, g, b] })
         }
     }
     swatches.sort_by { a, b => if a.lightness < b.lightness { .Less } else if a.lightness > b.lightness { .Greater } else { .Equal } }
@@ -177,6 +184,101 @@ priv fn album(colors: Map<str, Value>) -> [f32; 15] {
         for j in 0..3 { result[i*3+j] = swatches[i].rgb[j] }
     }
     result
+}
+
+priv fn cube(x: f64) -> f64 { x*x*x }
+
+priv fn unlab(light: f64, a: f64, b: f64) -> [f64; 3] {
+    let l = cube(light + 0.3963377774*a + 0.2158037573*b)
+    let m = cube(light - 0.1055613458*a - 0.0638541728*b)
+    let s = cube(light - 0.0894841775*a - 1.2914855480*b)
+    [4.0767416621*l - 3.3077115913*m + 0.2309699292*s,
+     -1.2684380046*l + 2.6097574011*m - 0.3413193965*s,
+     -0.0041960863*l - 0.7034186147*m + 1.7076147010*s]
+}
+
+priv fn gamut(light: f64, a: f64, b: f64) -> [f64; 3] {
+    let rgb = unlab(light, a, b)
+    let clipped = false
+    for c in mut rgb {
+        if c < 0.0 || c > 1.0 {
+            c = std.f64.clamp(c, 0.0, 1.0)
+            clipped = true
+        }
+    }
+    if !clipped { return rgb }
+    let lo: f64 = -1.0
+    let hi: f64 = 1.0
+    let result = rgb
+    for _ in 0..25 {
+        let shift = (lo + hi) * 0.5
+        for i in 0..3 { result[i] = rgb[i] * (1.0 - shift.abs()) + std.f64.max(shift, 0.0) }
+        if oklab(result[0], result[1], result[2])[0] < light { lo = shift } else { hi = shift }
+    }
+    result
+}
+
+priv fn srgb(x: f64) -> f32 {
+    if x <= 0.0031308 { (12.92*x).to_f32() } else { (1.055*x.pow(1.0 / 2.4) - 0.055).to_f32() }
+}
+
+priv struct Palette {
+    rgb: [f32; 15] = [0.0; 15]
+    lab: [[f64; 3]; 5] = [[0.0; 3]; 5]
+}
+
+priv fn Palette.new(rgb: [f32; 15]) -> Palette {
+    let p = Palette { rgb }
+    for i in 0..5 {
+        let k = i * 3
+        p.lab[i] = oklab(linear(rgb[k]), linear(rgb[k+1]), linear(rgb[k+2]))
+    }
+    p
+}
+
+pub struct Glide {
+    index: Option<u64> = .None
+    start: u64 = 0
+    source: Palette = Palette {}
+    target: Palette = Palette {}
+}
+
+pub fn Glide.load(mut g: Glide, scene: Scene, previous: Scene) {
+    if scene.player != previous.player || scene.palettes.is_none() { g.index = .None }
+    let target = if g.index is .Some(i) && scene.palettes is .Some(pair) { pair[i] } else { scene.album }
+    if g.index.is_none() || target != g.target.rgb {
+        g.target = Palette.new(target)
+        g.start = 0
+    }
+}
+
+pub fn Glide.follow(mut g: Glide, scene: Scene, score: u8, now: u64) {
+    let index = rank(score, 2)
+    if g.index == .Some(index) { return }
+    let .Some(pair) = scene.palettes else { return }
+    g.index = .Some(index)
+    if g.target.rgb == pair[index] { return }
+    g.source = Palette.new(g.colors(now))
+    g.target = Palette.new(pair[index])
+    g.start = now
+}
+
+pub fn Glide.colors(g: Glide, now: u64) -> [f32; 15] {
+    let elapsed = now.saturating_sub(g.start)
+    if g.start == 0 || elapsed >= 4_000_000_000 { return g.target.rgb }
+    if elapsed == 0 { return g.source.rgb }
+    let t = elapsed.to_f64() / 4.0e9
+    let u = t*t*(3.0 - 2.0*t)
+    let colors: [f32; 15] = [0.0; 15]
+    for i in 0..5 {
+        let k = i * 3
+        let a = g.source.lab[i]
+        let b = g.target.lab[i]
+        for j in 0..3 { a[j] += u * (b[j] - a[j]) }
+        let rgb = gamut(a[0], a[1], a[2])
+        for j in 0..3 { colors[k+j] = srgb(rgb[j]) }
+    }
+    colors
 }
 
 priv fn parse_value(text: str) -> Option<Value> {
@@ -340,10 +442,45 @@ priv fn calm(src: Source, value: toml.Value) -> Calm fails { Error } {
     }
 }
 
-priv fn Scene.songs(mut s: Scene, src: Source, value: toml.Value) fails { Error } {
+priv fn Watch.palette(mut w: Watch, src: Source, key: str, name: str, mut colors: Map<str, Value>) -> Source needs { std.sys.Fs } fails { Error } {
+    let file = std.path.join(std.path.parent(src.path) ?? "", name)
+    let bytes = read_file(mut w, file) catch { Error { message } => fail src.error(key, message) }
+    let (palette, origin) = document(file, bytes)?
+    add_colors(mut colors, origin, "", palette)?
+    origin
+}
+
+priv fn Watch.palettes(mut w: Watch, src: Source, value: toml.Value) -> [[f32; 15]; 2] needs { std.sys.Fs } fails { Error } {
+    let invalid = src.error("songs.palettes", "expected two relative paths, calm then loud")
+    let .Array { items } = value else { fail invalid }
+    if items.len() != 2 { fail invalid }
+    let pair: [[f32; 15]; 2] = [[0.0; 15]; 2]
+    let names: Vec<str> = ["album0", "album1", "album2", "album3", "album4"]
+    for i in 0..2 {
+        let key = "songs.palettes[$i]"
+        let .Some(name) = text(items[i]) else { fail src.error(key, "expected a relative path") }
+        if name.starts_with("/") || name.contains("://") { fail src.error(key, "expected a relative path") }
+        let colors: Map<str, Value> = Map.new()
+        let origin = w.palette(src, key, name, mut colors)?
+        for color in colors.keys_view() {
+            if !names.contains(color) { fail origin.error(color, "expected only album0 through album4") }
+        }
+        for color in names {
+            if !colors.contains(color) { fail origin.error(color, "missing color") }
+        }
+        pair[i] = album(colors)
+    }
+    pair
+}
+
+priv fn Scene.songs(mut s: Scene, mut w: Watch, src: Source, value: toml.Value) needs { std.sys.Fs } fails { Error } {
     let .Table { entries } = value else { fail src.error("songs", "expected a table with player") }
     for e in entries {
         if e.key == "player" { continue }
+        if e.key == "palettes" {
+            s.palettes = .Some(w.palettes(src, e.value)?)
+            continue
+        }
         if e.key != "looks" { fail src.error("songs.${e.key}", "unknown songs setting") }
         let invalid = src.error("songs.looks", "expected 2..16 look names, calm to loud")
         let .Array { items } = e.value else { fail invalid }
@@ -387,10 +524,7 @@ pub fn Watch.load(mut w: Watch, lib: Library, choice: str, selected: str) -> Sce
     if doc.get("colors") is .Some(table) { add_colors(mut colors, src, "colors", table)? }
     if doc.get("palette") is .Some(value) {
         let .Some(name) = text(value) else { fail src.error("palette", "expected a nonempty path without NUL") }
-        let file = std.path.join(std.path.parent(path) ?? "", name)
-        let bytes = read_file(mut w, file) catch { Error { message } => fail src.error("palette", message) }
-        let (palette, origin) = document(file, bytes)?
-        add_colors(mut colors, origin, "", palette)?
+        let _ = w.palette(src, "palette", name, mut colors)?
     }
     let scene = Scene { choice: choice.clone(), album: album(colors) }
     if doc is .Table { entries } {
@@ -399,7 +533,7 @@ pub fn Watch.load(mut w: Watch, lib: Library, choice: str, selected: str) -> Sce
                 "colors" | "palette" | "params" => continue
                 "max_fps" => scene.max_fps = .Some(checked(src, e.key, e.value, 30, 240)?.to_u64())
                 "calm" => scene.calm = .Some(calm(src, e.value)?)
-                "songs" => scene.songs(src, e.value)?
+                "songs" => scene.songs(mut w, src, e.value)?
                 "target" => {
                     let .Str { v } = e.value else { fail src.error("target", "expected a sink name or \"\"") }
                     if v.contains("\0") { fail src.error("target", "expected a sink name without NUL") }
