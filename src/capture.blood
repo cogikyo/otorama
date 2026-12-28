@@ -25,12 +25,24 @@ priv struct Ring {
     end_ns: u64 = 0
     lost: u64 = 0
     error: i32 = 0
+    reversal_frames: u64 = 0
+    first_sound_ns: u64 = 0
 }
 
 priv fn Ring.gap(mut r: Ring, missing: u64) {
     r.lost = r.lost.saturating_add(r.frames).saturating_add(missing)
     r.frames = 0
     r.end_ns = 0
+    r.first_sound_ns = 0
+}
+
+@repr(C) @derive(Copy)
+priv struct Timing {
+    num: u32 = 0
+    denom: u32 = 0
+    ticks: u64 = 0
+    size: u64 = 0
+    end_ns: u64 = 0
 }
 
 @repr(C) @derive(Copy)
@@ -43,7 +55,7 @@ priv struct Writer {
     active: std.ffi.MutPtr<u64>
     rings: std.ffi.MutPtr<Ring>
     samples: std.ffi.MutPtr<Stereo>
-    clock: std.ffi.MutPtr<Clock>
+    timing: std.ffi.MutPtr<Timing>
     resumed: std.ffi.MutPtr<bool>
 }
 
@@ -70,7 +82,7 @@ pub fn io_changed(data: std.ffi.Ptr<Writer>, kind: u32, area: Option<std.ffi.Ptr
     }
 }
 
-priv fn missing_frames(now: Clock, old: Clock) -> u64 {
+priv fn missing_frames(now: Clock, old: Timing) -> u64 {
     if now.size == 0 || now.size != old.size || now.num != old.num || now.denom != old.denom ||
        now.num == 0 || now.denom == 0 { return 0 }
     let step = now.ticks.saturating_sub(old.ticks)
@@ -92,14 +104,18 @@ priv fn header_flags(b: SpaBuffer) -> u32 needs { std.Unsafe } {
 }
 
 priv fn Writer.append(w: Writer, mut ring: Ring, bank: u64, buffer: Buffer) needs { PipeWire, std.Unsafe } {
+    let old = w.timing.read()
+    let timing = Timing { end_ns: old.end_ns }
+    defer w.timing.write(timing)
     let now = Clock {}
     let timed = PipeWire.time(w.stream, mut now, std.mem.size_of<Clock>()) == 0
     if timed {
-        let missing = missing_frames(now, w.clock.read())
+        let missing = missing_frames(now, old)
         if missing > 0 { ring.gap(missing) }
-        w.clock.write(now)
-    } else {
-        w.clock.write(Clock {})
+        timing.num = now.num
+        timing.denom = now.denom
+        timing.ticks = now.ticks
+        timing.size = now.size
     }
     if buffer.spa.is_null() { ring.gap(0); return }
     let spa = buffer.spa.read()
@@ -122,18 +138,25 @@ priv fn Writer.append(w: Writer, mut ring: Ring, bank: u64, buffer: Buffer) need
         return
     }
     let driver = PipeWire.load(w.driver, ACQUIRE)
-    ring.end_ns = if buffer.time == 0 {
+    let end_ns = if buffer.time == 0 {
         std.perf.now_ns()
     } else if timed && now.delay == 0 && driver != 0 && driver != w.sink_id.to_u64() {
         buffer.time.saturating_add(count * 1000000000 / 48000)
     } else {
         buffer.time
     }
+    if end_ns < old.end_ns {
+        ring.gap(0)
+        ring.reversal_frames = count
+    }
+    timing.end_ns = end_ns
+    ring.end_ns = end_ns
     let capacity = plane.capacity.to_u64() / 8
     let skip = count.saturating_sub(FRAMES)
     let pos = (offset.to_u64() / 8 + skip) % capacity
     for i in skip..count {
         let pair = if silence { Stereo { left: 0.0, right: 0.0 } } else { plane.samples.read_at(pos) }
+        if ring.first_sound_ns == 0 && (pair.left != 0.0 || pair.right != 0.0) { ring.first_sound_ns = end_ns }
         w.samples.write_at(bank * FRAMES + (ring.frames + i) % FRAMES, pair)
         pos += 1
         if pos == capacity { pos = 0 }
@@ -338,7 +361,7 @@ pub linear struct Monitor {
     priv format: std.ffi.MutPtr<Format>
     priv writer: std.ffi.MutPtr<Writer>
     priv driver: std.ffi.MutPtr<u64>
-    priv clock: std.ffi.MutPtr<Clock>
+    priv timing: std.ffi.MutPtr<Timing>
     priv resumed: std.ffi.MutPtr<bool>
     priv active: std.ffi.MutPtr<u64>
     priv rings: std.ffi.MutPtr<Ring>
@@ -378,7 +401,7 @@ pub fn open(target: str) -> Monitor needs { PipeWire, std.Unsafe } fails { Error
     format.write(Format {})
     let writer = allocate<Writer>(mut memory, 1)?
     let driver = allocate<u64>(mut memory, 1)?
-    let clock = allocate<Clock>(mut memory, 1)?
+    let timing = allocate<Timing>(mut memory, 1)?
     let resumed = allocate<bool>(mut memory, 1)?
     let active = allocate<u64>(mut memory, 1)?
     let rings = allocate<Ring>(mut memory, 2)?
@@ -409,7 +432,7 @@ pub fn open(target: str) -> Monitor needs { PipeWire, std.Unsafe } fails { Error
     if PipeWire.on_registry(registry, hooks.add(1), registry_events, graph) < 0 { fail .Registry }
     Monitor {
         target: target.clone(), poll_fd, main, ready, context, core, registry
-        graph, hooks, meta_events, stream_events, format, writer, driver, clock, resumed, active, rings, samples, memory
+        graph, hooks, meta_events, stream_events, format, writer, driver, timing, resumed, active, rings, samples, memory
     }
 }
 
@@ -457,11 +480,11 @@ priv fn Monitor.start(mut m: Monitor, mut g: Graph, sink: Sink) needs { PipeWire
     let stream = PipeWire.new_stream(m.core, c"otorama", props)
     if stream == 0 { fail .Stream }
     errdefer PipeWire.destroy_stream(stream)
-    m.clock.write(Clock {})
+    m.timing.write(Timing {})
     let _ = PipeWire.exchange(m.driver, 0, RELEASE)
     m.writer.write(Writer {
         stream, sink_id: sink.id, driver: m.driver, main: m.main, ready: m.ready, active: m.active
-        rings: m.rings, samples: m.samples, clock: m.clock, resumed: m.resumed
+        rings: m.rings, samples: m.samples, timing: m.timing, resumed: m.resumed
     })
     PipeWire.on_stream(stream, m.hooks.add(3), m.stream_events, m.writer)
     let autoconnect: u32 = 1
@@ -499,9 +522,9 @@ priv fn Monitor.read(mut m: Monitor, mut pcm: Vec<f32>) -> Batch needs { PipeWir
     let ring = m.rings.read_at(bank)
     m.rings.write_at(bank, Ring {})
     if ring.error < 0 { fail .Queue(ring.error) }
-    if ring.frames == 0 { return Batch { lost: ring.lost } }
+    let reset = ring.reversal_frames != 0
     let skip = ring.frames.saturating_sub(FRAMES)
-    if m.resumed.read() {
+    if ring.frames != 0 && m.resumed.read() {
         let elapsed = ring.end_ns.saturating_sub(m.end_ns)
         let overlap = ((ring.frames - skip) * 1000000000).saturating_sub(elapsed.saturating_mul(48000)) / 1000000000
         for i in skip..(skip + overlap) {
@@ -509,9 +532,12 @@ priv fn Monitor.read(mut m: Monitor, mut pcm: Vec<f32>) -> Batch needs { PipeWir
             if pair.left != 0.0 || pair.right != 0.0 { break }
             skip += 1
         }
-        if skip == ring.frames { return Batch { lost: ring.lost.saturating_add(skip) } }
-        m.resumed.write(false)
+        if ring.lost == 0 && ring.frames <= FRAMES && skip >= ring.reversal_frames { reset = false }
+        if ring.first_sound_ns != 0 && ring.first_sound_ns < m.end_ns { reset = true }
+        if skip < ring.frames { m.resumed.write(false) }
     }
+    let lost = ring.lost.saturating_add(skip)
+    if skip == ring.frames { return Batch { reset, lost } }
     let frames = ring.frames - skip
     pcm.reserve(2 * frames)
     for i in skip..ring.frames {
@@ -519,9 +545,8 @@ priv fn Monitor.read(mut m: Monitor, mut pcm: Vec<f32>) -> Batch needs { PipeWir
         pcm.push(if pair.left.is_finite() { pair.left } else { 0.0 })
         pcm.push(if pair.right.is_finite() { pair.right } else { 0.0 })
     }
-    let reversed = ring.end_ns < m.end_ns
     m.end_ns = ring.end_ns
-    Batch { end_ns: m.end_ns, reset: reversed, lost: ring.lost.saturating_add(skip) }
+    Batch { end_ns: m.end_ns, reset, lost }
 }
 
 pub fn Monitor.drain(mut m: Monitor, mut pcm: Vec<f32>) -> Batch needs { PipeWire, std.Unsafe } fails { Error } {
