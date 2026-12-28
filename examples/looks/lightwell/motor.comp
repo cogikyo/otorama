@@ -31,12 +31,6 @@ void main() {
         flux = 1.1;
         bright = .2;
     }
-    vec3 gold = uAlbum[0];
-    for (int j = 1; j < 5; j++) {
-        vec3 rgb = uAlbum[j];
-        if (rgb.r - rgb.b > gold.r - gold.b) gold = rgb;
-    }
-    float tint = gold.r > gold.b + .18 ? clamp(pow(gold.g / gold.r, 2.65), .13, .33) : .19;
 
     vec2 peak = vec2(0.), rise = vec2(0.);
     float strongest = 0.;
@@ -53,8 +47,19 @@ void main() {
         }
     }
     dry = peak.x > .00015 ? 0. : dry + uDt;
+    bool wasDark = activeLight == 0.;
     activeLight = 1. - smoothstep(.6, 2.18, dry);
     if (activeLight == 0.) return;
+
+    vec3 gold = uAlbum[0];
+    for (int j = 1; j < 5; j++) {
+        vec3 rgb = uAlbum[j];
+        if (rgb.r - rgb.b > gold.r - gold.b) gold = rgb;
+    }
+    float goal = gold.r > gold.b + .18 ? clamp(pow(gold.g / gold.r, 2.65), .13, .33) : .19;
+    float slew = .35 * uDt;
+    tint = wasDark ? goal : clamp(goal, tint - slew, tint + slew);
+
     float bass = 0., mid = 0., top = 0., pan = 0.;
     vec2 melody = vec2(0.);
     for (int j = 0; j < 48; j++) {

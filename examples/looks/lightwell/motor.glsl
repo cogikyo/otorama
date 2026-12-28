@@ -28,4 +28,5 @@ layout(std430)
     vec4 cam;
     float vane[14];
     float rate[14];
+    float tint;
 };
