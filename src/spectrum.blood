@@ -6,6 +6,7 @@ priv const HOP: u64 = 256
 priv const SIZE: u64 = 512
 priv const OCTAVES: u64 = 5
 priv const HISTORY: u64 = 512
+priv const PREROLL: u64 = RATE / 2
 priv const ONSET_HOLD: u64 = 20
 priv const ONSET_FLOOR: f32 = -85.0
 
@@ -250,14 +251,36 @@ priv fn clean(x: f32) -> f32 {
     if x.is_finite() && x.abs() >= 1.0e-6 { std.f32.clamp(x, -16.0, 16.0) } else { 0.0 }
 }
 
+pub fn Engine.prime(mut e: Engine, a: Analysis, delay: u64) {
+    if e.end_ns == a.last { return }
+    e.reset()
+    let at = std.num.max(PAD, (a.written - samples(delay) - PREROLL) / HOP * HOP)
+    if a.latest < at { return }
+    let end = a.delivered + 1
+    let pcm: [f32] = a.pcm
+    e.phase = (at - PAD) % RATE
+    while at < end {
+        let n = std.num.min(HOP, end - at)
+        let start = at % PCM
+        at += n
+        let block = a.hops[((at - 1) / STRIDE) % TICKS].block
+        let stamp = a.last.saturating_sub(time_ns(end, false) - time_ns(at, false))
+        e.feed(pcm[2 * start..2 * (start + n)], stamp, block)
+    }
+}
+
 pub fn Engine.push(mut e: Engine, pcm: [f32], end_ns: u64) {
+    e.feed(pcm, end_ns, pcm.len() / 2)
+}
+
+priv fn Engine.feed(mut e: Engine, pcm: [f32], end_ns: u64, block: u64) {
     let frames = pcm.len() / 2
     if frames == 0 { return }
     if end_ns < e.end_ns { e.reset() }
     let start = end_ns.saturating_sub(frames * 1000000000 / RATE)
     if start.saturating_sub(e.end_ns) > 50000000 && e.tail > 0 { e.clear_input() }
     let total_ns = (e.phase + frames) * 1000000000 / RATE
-    let block_ms = std.num.min(frames, 2048).to_f32() * 1000.0 / RATE.to_f32()
+    let block_ms = std.num.min(block, 2048).to_f32() * 1000.0 / RATE.to_f32()
     let offset: u64 = 0
     while offset < frames {
         let stop = std.num.min(offset + HOP - e.fill, frames)

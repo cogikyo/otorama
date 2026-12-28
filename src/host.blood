@@ -85,6 +85,7 @@ priv fn reconcile(mut h: Host, switch: Option<Switch>) needs { Wl, otorama.rende
     }
     let old = std.mem.take(mut h.panes)
     defer clear(h.renderer, move old)
+    let had_detail = h.inputs & 16 != 0
     h.inputs = 0
     if h.hidden { return }
     for screen in h.display.screens {
@@ -113,6 +114,7 @@ priv fn reconcile(mut h: Host, switch: Option<Switch>) needs { Wl, otorama.rende
         if switch.is_none() || !h.scene.named(screen.name) { pane.dirty = true }
         h.panes.push(move pane)
     }
+    if !had_detail && h.inputs & 16 != 0 { h.engine.prime(h.analysis, h.delay) }
 }
 
 priv fn paint(mut h: Host, samples: bool) -> (u64, bool) needs { Wl, std.Unsafe, std.sys.Clock, otorama.render.Egl, otorama.render.Gl } fails { DisplayError, otorama.render.Error } {
