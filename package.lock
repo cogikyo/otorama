@@ -4,19 +4,18 @@ Lock {
       name: "audio"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.0.21"
-      commit: "37743b769c9addf5c6ed0357caede6d6e8979992"
-      hash: "blake3:38034f215e7314d0dd028c9344d30dd56cda56bb25d8ff82270551a1d402993d"
+      ref: "refs/tags/v0.0.26"
+      commit: "5e39bf1df33b6f948a10ad29dc8060682bf0233d"
+      hash: "blake3:29300753598b7b2ed59578eaa5fb46863b027a5ff465fd2a8732e2ff4b8557e7"
       path: "pkg/audio"
-      caps: [.Fs]
     }
     LockedDep {
       name: "toml"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.0.21"
-      commit: "37743b769c9addf5c6ed0357caede6d6e8979992"
-      hash: "blake3:8544f6e7adf1b4ea304352f605ac062907ce7dd3cbe77fc09ad2acaf732c179c"
+      ref: "refs/tags/v0.0.26"
+      commit: "5e39bf1df33b6f948a10ad29dc8060682bf0233d"
+      hash: "blake3:8a6e9b4319d2960b54e8b4e28c98e7ed8ea0cc2a61a0a713363bc9de0174becc"
       path: "pkg/toml"
     }
   ]

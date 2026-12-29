@@ -6,7 +6,7 @@ The reference desktop runs Arch Linux and Hyprland at 3840×2160, 60 Hz.
 
 ## One host
 
-Write the host in Blood 0.0.21 under the [Unlicense](UNLICENSE).
+Write the host in Blood 0.0.26 under the [Unlicense](UNLICENSE).
 Use narrow `extern` services for PipeWire, Wayland, EGL, desktop OpenGL, PNG decoding and D-Bus through libsystemd.
 Keep look-specific logic in GLSL 4.30 core and data in look folders.
 The [scene](README.md#save-a-scene) selects one look per screen.

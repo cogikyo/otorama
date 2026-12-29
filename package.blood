@@ -1,10 +1,10 @@
 Package {
     name: "otorama"
-    toolchain: "0.0.21"
+    toolchain: "0.0.26"
     src: "src"
     entry: "otorama.main"
     deps: [
-        Dep { name: "audio", source: .Blood, caps: [.Fs] }
+        Dep { name: "audio", source: .Blood }
         Dep { name: "toml", source: .Blood }
     ]
     ffi: Ffi {

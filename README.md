@@ -5,7 +5,7 @@ It follows the default PipeWire output, lets clicks through and stops drawing wh
 
 ## Run an example
 
-On Linux, install [Blood 0.0.21](https://github.com/anomalyco/blood/releases/tag/v0.0.21), Clang 16+, Git and the development libraries in [package.blood](package.blood).
+On Linux, install [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26), Clang 16+, Git and the development libraries in [package.blood](package.blood).
 You need a compositor with `wl_compositor` v3 and `zwlr_layer_shell_v1`, plus EGL and OpenGL 4.3 core with robust access and reset notification.
 Hyprland supplies window positions and the SDR blending used for glow.
 
@@ -33,7 +33,7 @@ Without a user config, [the default scene](examples/config.toml) plays Corona on
 Press Ctrl+C in this terminal to stop Otorama.
 Keep `examples/` beside the executable, or put its contents under `share/otorama/` next to the `bin/` directory.
 
-For a local Arch package, use `base-devel` and `blood-lang-bin` 0.0.21, then run `blood pkg fetch` and `makepkg -D packaging/arch` at the repository root.
+For a local Arch package, use `base-devel` and `blood-lang-bin` 0.0.26, then run `blood pkg fetch` and `makepkg -D packaging/arch` at the repository root.
 The [PKGBUILD](packaging/arch/PKGBUILD) builds the current Git commit and ignores uncommitted edits.
 
 ## Switch looks
