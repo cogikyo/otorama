@@ -5,12 +5,16 @@ pub struct Error { pub message: str }
 @derive(Copy, Eq)
 pub struct Calm { pub max_fps: u64, pub opacity: f32 }
 
+@derive(Eq)
+pub struct Widget { pub look: str, pub diameter: i32, pub inset: i32, input: str }
+
 pub struct Scene {
     pub album: [f32; 15] = [0.0; 15]
     pub palettes: Option<[[f32; 15]; 2]> = .None
     pub target: str = ""
     pub max_fps: Option<u64> = .None
     pub calm: Option<Calm> = .None
+    pub widget: Option<Widget> = .None
     pub player: str = ""
     pub rotation: Vec<str> = []
     pub selected: str = ""
@@ -23,6 +27,11 @@ pub struct Scene {
 }
 
 priv struct Adjustment { look: str, param: str, value: Value }
+
+pub fn Scene.interactive(s: Scene) -> bool {
+    let .Some(w) = s.widget else { return false }
+    s.looks.any({ look => look.id == w.look && look.params.any({ p => p.name == w.input && p.value is .Float(x) && x > 0.5 }) })
+}
 
 pub fn Scene.index(s: Scene, output: str) -> Option<u64> {
     let id = s.outputs.get_view(output) ?? (s.outputs.get_view("*") ?? return .None)
@@ -91,44 +100,52 @@ pub struct Param { pub name: str, pub value: Value, pub line: u64 }
 @derive(Copy, Eq)
 pub enum Value { Float(f32), Rgb(f32, f32, f32) }
 
-priv fn Param.assign(mut p: Param, value: Option<Value>) fails { Error } {
+priv fn Param.check(p: Param, value: Option<Value>) -> Value fails { Error } {
     if value is .Some(v) && (p.value is .Float(_)) == (v is .Float(_)) {
-        p.value = v
-        return
+        return v
     }
     if p.value is .Float(_) { fail Error { message: "expected a finite number" } }
     fail Error { message: "expected a color in #RRGGBB format" }
 }
 
-pub fn Scene.set(mut s: Scene, name: str, param: str, value: str) fails { Error } {
-    for look in mut s.looks {
-        if look.id != name { continue }
-        for p in mut look.params {
-            if p.name != param { continue }
-            p.assign(parse_value(value)) catch {
-                Error { message } => fail Error { message: "$name.$param: $message" }
-            }
-            if !s.rotation.is_empty() && s.choice.is_empty() {
-                for a in mut s.adjustments {
-                    if a.look == name && a.param == param { a.value = p.value; return }
-                }
-                s.adjustments.push(Adjustment { look: name.clone(), param: param.clone(), value: p.value })
-            }
-            return
+pub struct Setting { pub name: str, pub param: str, pub value: str }
+
+pub fn Scene.set(mut s: Scene, settings: [Setting]) -> Set<u64> fails { Error } {
+    let checked: Vec<(u64, u64, Value)> = []
+    for item in settings {
+        let name = item.name
+        let param = item.param
+        let i = s.looks.find_index({ l => l.id == name }) ?? fail Error { message: "look '$name' isn't active" }
+        let j = s.looks[i].params.find_index({ p => p.name == param }) ?? fail Error { message: "$name: unknown parameter '$param'" }
+        let value = s.looks[i].params[j].check(parse_value(item.value)) catch {
+            Error { message } => fail Error { message: "$name.$param: $message" }
         }
-        fail Error { message: "$name: unknown parameter '$param'" }
+        checked.push((i, j, value))
     }
-    fail Error { message: "look '$name' isn't active" }
+    let dirty: Set<u64> = Set.new()
+    for (i, j, value) in checked {
+        if settings.len() == 1 || s.looks[i].params[j].value != value { let _ = dirty.insert(i) }
+        s.looks[i].params[j].value = value
+        if s.rotation.is_empty() || !s.choice.is_empty() { continue }
+        let name = s.looks[i].id
+        let param = s.looks[i].params[j].name
+        if s.adjustments.find_index({ a => a.look == name && a.param == param }) is .Some(k) {
+            s.adjustments[k].value = value
+        } else {
+            s.adjustments.push(Adjustment { look: name.clone(), param: param.clone(), value })
+        }
+    }
+    move dirty
 }
 
 pub fn Scene.inherit(mut s: Scene, old: Scene) -> bool {
-    if s.target != old.target || s.max_fps != old.max_fps || s.calm != old.calm ||
+    if s.target != old.target || s.max_fps != old.max_fps || s.calm != old.calm || s.widget != old.widget ||
         s.player != old.player || s.rotation != old.rotation || s.palettes != old.palettes ||
         s.album != old.album || s.light != old.light || s.outputs.len() != old.outputs.len() { return false }
     for a in old.adjustments {
         let .Some(i) = s.looks.find_index({ look => look.id == a.look }) else { continue }
         let .Some(j) = s.looks[i].params.find_index({ p => p.name == a.param }) else { return false }
-        s.looks[i].params[j].assign(.Some(a.value)) catch { Error { .. } => return false }
+        s.looks[i].params[j].value = s.looks[i].params[j].check(.Some(a.value)) catch { Error { .. } => return false }
     }
     for output in old.outputs.keys_view() {
         if output != "*" && s.outputs.lookup(output) != old.outputs.lookup(output) { return false }
@@ -401,7 +418,7 @@ priv fn Scene.overrides(mut s: Scene, src: Source, id: str, value: toml.Value, c
         }
         if active is .Some(i) {
             let j = s.looks[i].params.find_index({ p => p.name == e.key }) ?? fail src.error(key, "unknown parameter")
-            s.looks[i].params[j].assign(parsed) catch {
+            s.looks[i].params[j].value = s.looks[i].params[j].check(parsed) catch {
                 Error { message } => {
                     if parsed.is_none() && e.value is .Str { v } && !v.starts_with("#") && !(s.looks[i].params[j].value is .Float(_)) {
                         fail src.error(key, "unknown color '$v'; use \"#RRGGBB\" or a name from your palette")
@@ -427,6 +444,24 @@ priv fn document(path: str, bytes: [u8]) -> (toml.Value, Source) fails { Error }
 priv fn selector(src: Source, key: str, value: toml.Value, choice: str) -> str fails { Error } {
     if text(value) is .Some(id) && valid(id) { return if choice.is_empty() { id } else { choice.clone() } }
     fail src.error(key, "expected a look folder name")
+}
+
+priv fn widget(src: Source, value: toml.Value) -> Widget fails { Error } {
+    let .Table { entries } = value else { fail src.error("widget", "expected a table") }
+    for e in entries {
+        if e.key != "look" && e.key != "diameter" && e.key != "inset" && e.key != "input" {
+            fail src.error("widget.${e.key}", "unknown widget setting")
+        }
+    }
+    let look = value.get("look") ?? fail src.error("widget", "missing look")
+    let diameter = value.get("diameter") ?? fail src.error("widget", "missing diameter")
+    let inset = value.get("inset") ?? fail src.error("widget", "missing inset")
+    let input = value.get_str("input") ?? fail src.error("widget", "expected a float parameter name for input")
+    Widget {
+        look: selector(src, "widget.look", look, "")?, input
+        diameter: checked(src, "widget.diameter", diameter, 8, 256)?
+        inset: checked(src, "widget.inset", inset, 0, 8192)?
+    }
 }
 
 priv fn calm(src: Source, value: toml.Value) -> Calm fails { Error } {
@@ -533,6 +568,7 @@ pub fn Watch.load(mut w: Watch, lib: Library, choice: str, selected: str) -> Sce
                 "colors" | "palette" | "params" => continue
                 "max_fps" => scene.max_fps = .Some(checked(src, e.key, e.value, 30, 240)?.to_u64())
                 "calm" => scene.calm = .Some(calm(src, e.value)?)
+                "widget" => scene.widget = .Some(widget(src, e.value)?)
                 "songs" => scene.songs(mut w, src, e.value)?
                 "target" => {
                     let .Str { v } = e.value else { fail src.error("target", "expected a sink name or \"\"") }
@@ -581,15 +617,27 @@ pub fn Watch.load(mut w: Watch, lib: Library, choice: str, selected: str) -> Sce
     if scene.outputs.is_empty() { fail src.error("look", "set look or name screens in [outputs]") }
     let inputs = w.header("${lib.data}/lab.glsl")?
     scene.light = w.header("${lib.data}/light.glsl")?
+    let sources: Vec<(str, str)> = []
     for output in scene.outputs.keys_view() {
-        let id = scene.outputs.lookup(output) ?? continue
+        let key = if output == "*" { "look" } else { "outputs.$output" }
+        sources.push((key, scene.outputs.lookup(output) ?? continue))
+    }
+    if scene.widget is .Some(control) { sources.push(("widget.look", control.look.clone())) }
+    for (key, id) in sources {
         if scene.looks.any({ l => l.id == id }) { continue }
         let root = w.locate(lib, id) catch {
             Error { message } if !choice.is_empty() => fail Error { message }
-            Error { message } => fail src.error(if output == "*" { "look" } else { "outputs.$output" }, message)
+            Error { message } => fail src.error(key, message)
         }
         let folder = Folder { root, files: Set.new(), sources: Map.new(), header: inputs.clone(), light: scene.light.clone() }
         scene.looks.push(manifest(mut w, move folder, id)?)
+    }
+    if scene.widget is .Some(control) {
+        let i = scene.looks.find_index({ l => l.id == control.look }) ?? fail src.error("widget", "missing look")
+        if !scene.looks[i].keep { fail src.error("widget", "expected a look with still = \"keep\"") }
+        if !scene.looks[i].params.any({ p => p.name == control.input && p.value is .Float(_) }) {
+            fail src.error("widget.input", "expected a float parameter of ${control.look}")
+        }
     }
     if doc.get("params") is .Some(params) {
         let .Table { entries } = params else { fail src.error("params", "expected settings per look") }

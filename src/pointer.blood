@@ -1,0 +1,212 @@
+namespace otorama
+
+@derive(Copy)
+priv enum Action { Click, Up, Down }
+
+@derive(Copy)
+priv struct Intent { surface: u64, action: Action, x: i32, y: i32 }
+
+@derive(Copy)
+priv struct Seat {
+    id: u32
+    proxy: u64
+    pointer: u64 = 0
+    capable: Option<bool> = .None
+    surface: u64 = 0
+    x: i32 = 0
+    y: i32 = 0
+    queue: std.ffi.MutPtr<Intent>
+    count: u64 = 0
+}
+
+priv const LIMIT: u64 = 32
+
+priv fn seat_event(mut s: Seat, target: u64, opcode: u32, args: std.ffi.Ptr<u64>) needs { std.Unsafe } {
+    if target == s.proxy {
+        if opcode == 0 { s.capable = .Some(uint(args, 0) & 1 != 0) }
+    } else if opcode == 0 || opcode == 2 {
+        if opcode == 0 { s.surface = args.read_at(1) }
+        let i: u64 = if opcode == 0 { 2 } else { 1 }
+        s.x = std.ffi.Ptr.from_raw<i32>(args.add(i).raw()).read() >> 8
+        s.y = std.ffi.Ptr.from_raw<i32>(args.add(i + 1).raw()).read() >> 8
+    } else if opcode == 1 {
+        s.surface = 0
+    } else if s.surface != 0 && s.count < LIMIT {
+        let action: Action = if opcode == 3 && uint(args, 2) == 272 && uint(args, 3) == 1 {
+            .Click
+        } else if opcode == 4 && uint(args, 1) == 0 {
+            let delta = std.ffi.Ptr.from_raw<i32>(args.add(2).raw()).read()
+            if delta == 0 { return }
+            if delta < 0 { .Up } else { .Down }
+        } else { return }
+        s.queue.write_at(s.count, Intent { surface: s.surface, action, x: s.x, y: s.y })
+        s.count += 1
+    }
+}
+
+priv fn release_seat(input: Option<std.ffi.MutPtr<Seat>>) needs { Wl, std.Unsafe } {
+    let .Some(ptr) = input else { return }
+    let s = ptr.read()
+    if s.pointer != 0 { destroy(s.pointer, 1) }
+    destroy(s.proxy, 3)
+    Wl.free(s.queue.raw())
+    Wl.free(ptr.raw())
+}
+
+priv fn seat(d: Display, enabled: bool) needs { Wl, std.Unsafe } fails { DisplayError } {
+    let r = d.globals.read()
+    let id = if enabled { r.seat } else { 0 }
+    if r.input is .Some(ptr) && ptr.read().id != id {
+        release_seat(r.input.take())
+        d.globals.write(r)
+    }
+    if id == 0 { return }
+    let .Some(ptr) = r.input else {
+        let proxy = bind(d.registry, id, core(c"wl_seat_interface")?, 5)?
+        errdefer destroy(proxy, 3)
+        let ptr = allocate<Seat>(1)?
+        errdefer Wl.free(ptr.raw())
+        let queue = allocate<Intent>(LIMIT)?
+        errdefer Wl.free(queue.raw())
+        ptr.write(Seat { id, proxy, queue })
+        if Wl.listen(proxy, Wl.registry(), d.globals.raw(), 0) != 0 { fail DisplayError { reason: "cannot listen for seat capabilities" } }
+        d.globals.write(Registry { input: .Some(ptr), ..r })
+        return
+    }
+    let s = ptr.read()
+    if s.capable == .Some(true) && s.pointer == 0 {
+        s.pointer = construct(s.proxy, 0, core(c"wl_pointer_interface")?, 5, [0; 5])?
+        ptr.write(s)
+        if Wl.listen(s.pointer, Wl.registry(), d.globals.raw(), 0) != 0 { fail DisplayError { reason: "cannot listen for pointer events" } }
+    } else if s.capable == .Some(false) && s.pointer != 0 {
+        destroy(s.pointer, 1)
+        ptr.write(Seat { id, proxy: s.proxy, queue: s.queue, capable: .Some(false) })
+    }
+}
+
+priv fn inside(x: i32, y: i32, size: i32) -> bool {
+    if x < 0 || x >= size || y < 0 || y >= size { return false }
+    let dx = 2 * x + 1 - size
+    let dy = 2 * y + 1 - size
+    dx * dx + dy * dy <= size * size
+}
+
+priv fn input_region(d: Display, surface: u64, diameter: i32) needs { Wl } fails { DisplayError } {
+    let r = construct(d.compositor, 1, core(c"wl_region_interface")?, Wl.version(d.compositor), [0; 5])?
+    defer destroy(r, 0)
+    for y in 0..diameter {
+        let x: i32 = 0
+        while !inside(x, y, diameter) { x += 1 }
+        let row = [x.to_u64(), y.to_u64(), (diameter - 2 * x).to_u64(), 1]
+        let _ = Wl.marshal(r, 1, 0, Wl.version(r), 0, mut row)
+    }
+    send(surface, 5, r, 0)
+}
+
+priv fn interactive(h: Host) -> bool {
+    !h.hidden && h.scene.widget is .Some(w) && h.server.listening(w.look) && h.scene.interactive()
+}
+
+priv fn set_input(display: Display, mut layer: Layer, enabled: bool) needs { Wl } fails { DisplayError } {
+    layer.interactive = enabled
+    input_region(display, layer.surface, if enabled { layer.placement.logical_width } else { 0 })?
+    send(layer.surface, 6, 0, 0)
+}
+
+priv fn deliver(mut h: Host, ptr: std.ffi.MutPtr<Seat>) needs { std.Unsafe, otorama.control.Unix } {
+    let s = ptr.read()
+    if s.count == 0 || h.server.starting() { return }
+    ptr.write(Seat { count: 0, ..s })
+    if !interactive(h) { return }
+    for i in 0..s.count {
+        let event = s.queue.read_at(i)
+        for pane in h.panes {
+            if !pane.layer.interactive || pane.layer.surface != event.surface || pane.layer.events.read().closed { continue }
+            if !inside(event.x, event.y, pane.layer.placement.logical_width) { continue }
+            h.server.emit(match event.action { .Click => "click", .Up => "up", .Down => "down" })
+        }
+    }
+}
+
+priv struct Refresh { layer: Layer, until: u64 }
+
+priv fn refocus(d: Display, renderer: otorama.render.Renderer, parent: u64) needs { Wl, std.Unsafe, otorama.render.Egl, otorama.render.Gl } fails { DisplayError, otorama.render.Error } {
+    let id = d.globals.read().subcompositor
+    if id == 0 { return }
+    let manager = bind(d.registry, id, core(c"wl_subcompositor_interface")?, 1)?
+    defer destroy(manager, 0)
+    let child = construct(d.compositor, 0, core(c"wl_surface_interface")?, Wl.version(d.compositor), [0; 5])?
+    defer destroy(child, 0)
+    let role = construct(manager, 1, core(c"wl_subsurface_interface")?, 1, [0, child, parent, 0, 0])?
+    defer destroy(role, 0)
+    input_region(d, child, 0)?
+    let window = Wl.window(child, 1, 1)
+    if window == 0 { fail DisplayError { reason: "wl_egl_window_create failed" } }
+    defer Wl.destroy_window(window)
+    let surface = renderer.surface(window)?
+    defer renderer.release(move surface)
+    renderer.present(surface, true)?
+    send(parent, 6, 0, 0)
+}
+
+priv fn route(mut h: Host, now: u64) -> u64 needs { Wl, std.Unsafe, otorama.control.Unix, otorama.render.Egl, otorama.render.Gl } fails { DisplayError, otorama.render.Error } {
+    seat(h.display, !h.hidden && h.scene.widget.is_some())?
+    let input = h.display.globals.read().input
+    let active = interactive(h)
+    let ready = active && h.handoff.is_none() && input is .Some(ptr) && ptr.read().pointer != 0
+    let pending = active && (h.handoff.is_some() || (input is .Some(ptr) && ptr.read().capable.is_none()))
+    let missing = false
+    let next = std.u64.MAX
+    for pane in mut h.panes {
+        if !pane.target.widget { continue }
+        if pane.surface.is_none() {
+            missing = true
+            continue
+        }
+        if pane.layer.interactive != ready {
+            set_input(h.display, mut pane.layer, ready)?
+            if pane.rebase.take() is .Some(old) { close_layer(move old.layer) }
+            let i = h.display.screens.find_index({ screen => screen.id == pane.target.output }) ?? fail DisplayError { reason: "lost widget output" }
+            let pixel = Placement {
+                logical_width: 1, logical_height: 1, inset: pane.layer.placement.inset
+                buffer_width: 1, buffer_height: 1, buffer_scale: 1
+            }
+            let layer = open_layer(h.display, h.display.screens[i].proxy, pixel)?
+            pane.rebase = .Some(Refresh { layer: move layer, until: now + 150_000_000 })
+        }
+        let .Some(refresh) = pane.rebase.take() else { continue }
+        let Refresh { layer, until } = move refresh
+        errdefer close_layer(move layer)
+        if now >= until {
+            refocus(h.display, h.renderer, pane.layer.surface)?
+            close_layer(move layer)
+            continue
+        }
+        if configure(mut layer)? {
+            let surface = h.renderer.surface(layer.window)?
+            defer h.renderer.release(move surface)
+            request_frame(mut layer, h.display)?
+            h.renderer.present(surface, true)?
+        }
+        if layer.events.read().closed || (layer.window != 0 && layer.callback == 0) {
+            close_layer(move layer)
+        } else {
+            next = std.num.min(next, until)
+            pane.rebase = .Some(Refresh { layer: move layer, until })
+        }
+    }
+    if h.routing.is_empty() { return next }
+    if ready && missing && (now < h.route_by || !h.panes.any({ p => p.layer.interactive })) { pending = true }
+    if pending || next != std.u64.MAX {
+        if now < h.route_by { return std.num.min(next, h.route_by) }
+        for id in h.routing { h.server.reply(id, "widget input not ready") }
+        h.routing.clear()
+        return 0
+    }
+    if h.routed.is_none() {
+        let fence = sync(h.display)?
+        fence.replies = std.mem.take(mut h.routing)
+        h.routed = .Some(move fence)
+    }
+    next
+}

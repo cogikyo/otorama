@@ -9,7 +9,8 @@ pub enum Command {
     Looks
     Look(str)
     Delay { sink: str, ms: u64 }
-    Set { name: str, param: str, value: str }
+    Set(Vec<otorama.config.Setting>)
+    Events(str)
 }
 
 pub struct Request { pub id: u64, pub command: Command }
@@ -22,7 +23,7 @@ priv const HIDE_NS: u64 = 440_000_000
 priv const LOCK_NS: u64 = 3_000_000_000
 priv const PROBE_NS: u64 = 60_000_000
 priv const MAX_PACKET: u64 = 4096
-pub const USAGE: str = "otorama ctl hide|show|reload|looks|look NAME|delay [SINK] MS|set LOOK PARAM VALUE"
+pub const USAGE: str = "otorama ctl hide|show|reload|looks|look NAME|delay [SINK] MS|set LOOK PARAM VALUE ...|events LOOK"
 
 @repr(C)
 priv struct Address { family: u16 = 1, path: [u8; 108] = [0; 108] }
@@ -145,6 +146,8 @@ pub linear struct Server {
     priv ep: i32
     priv serial: u64 = 0
     priv peers: [Peer; 32] = [Peer {}; 32]
+    priv stream: Peer = Peer {}
+    priv widget: str = ""
 }
 
 pub fn open() -> Server needs { Unix, std.sys.Env } fails { Error } {
@@ -192,6 +195,7 @@ pub fn Server.deadline(s: Server) -> Option<u64> {
 }
 
 pub fn Server.close(move s: Server) needs { Unix } {
+    s.unsubscribe()
     let Server { ep, listener, lock, peers, path, inode, .. } = move s
     std.os.close_quiet(std.os.from_raw(ep))
     for p in peers {
@@ -203,6 +207,45 @@ pub fn Server.close(move s: Server) needs { Unix } {
     if std.sys.stat_ino(node) == inode && std.sys.stat_mode(node) & 0o170000 == 0o140000 {
         std.os.unlink(path) catch { std.os.Errno { .. } => return }
     }
+}
+
+pub fn Server.listening(s: Server, name: str) -> bool { s.stream.fd >= 0 && s.widget == name }
+
+pub fn Server.starting(s: Server) -> bool { s.stream.id != 0 }
+
+pub fn Server.unsubscribe(mut s: Server) needs { Unix } {
+    if s.stream.fd >= 0 { std.os.close_quiet(std.os.from_raw(s.stream.fd)) }
+    s.stream = Peer {}
+    s.widget = ""
+}
+
+pub fn Server.emit(mut s: Server, event: str) needs { Unix } {
+    if s.stream.fd < 0 { return }
+    let fd = std.os.from_raw(s.stream.fd)
+    let sent = std.os.send(fd, event) ?? 0
+    s.stream.fd = std.os.into_raw(move fd)
+    if sent != event.len() { s.unsubscribe() }
+}
+
+pub fn Server.subscribe(mut s: Server, id: u64, move name: str) -> bool needs { Unix } {
+    if s.stream.fd >= 0 {
+        s.reply(id, "widget already has a listener")
+        return false
+    }
+    let event = std.os.ep_entry_for(std.os.host_cpu(), std.os.EPOLLIN, s.peers.len() + 1)
+    for p in mut s.peers {
+        if p.fd < 0 || p.id != id { continue }
+        if std.os.ep_ctl(s.ep, std.os.EPOLL_CTL_MOD, p.fd, event) != 0 {
+            finish(std.os.from_raw(p.fd), "cannot watch widget listener")
+            p = Peer {}
+            return false
+        }
+        s.widget = name
+        s.stream = p
+        p = Peer {}
+        return true
+    }
+    false
 }
 
 priv fn send(move fd: std.os.Fd, reply: str) needs { std.os.Libc } {
@@ -231,6 +274,17 @@ pub fn Server.list(mut s: Server, id: u64, names: str) needs { Unix } {
 
 pub fn Server.reply(mut s: Server, id: u64, error: str) needs { Unix } {
     if id == 0 { return }
+    if s.stream.id == id {
+        if !error.is_empty() {
+            finish(std.os.from_raw(s.stream.fd), error)
+            s.stream = Peer {}
+            s.widget = ""
+            return
+        }
+        s.stream.id = 0
+        s.emit("ok")
+        return
+    }
     for p in mut s.peers {
         if p.fd >= 0 && p.id == id {
             finish(std.os.from_raw(p.fd), error)
@@ -272,15 +326,23 @@ priv fn command(args: [str]) -> Command fails { Error } {
         }
     }
     if args.len() == 2 && args[0] == "look" && !args[1].is_empty() { return .Look(args[1].clone()) }
+    if args.len() == 2 && args[0] == "events" && !args[1].is_empty() { return .Events(args[1].clone()) }
     if (args.len() == 2 || args.len() == 3) && args[0] == "delay" {
         let ms = std.num.parse_u64(args[args.len() - 1]) ?? 751
         if ms > 750 { fail Error { message: "expected whole milliseconds in 0..750" } }
         return .Delay { sink: if args.len() == 2 { "" } else { args[1].clone() }, ms }
     }
-    if args.len() != 4 || args[0] != "set" || args[1].is_empty() || args[2].is_empty() {
+    if args.len() < 4 || args[0] != "set" || (args.len() - 1) % 3 != 0 {
         fail Error { message: USAGE }
     }
-    .Set { name: args[1].clone(), param: args[2].clone(), value: args[3].clone() }
+    let settings: Vec<otorama.config.Setting> = []
+    let i: u64 = 1
+    while i < args.len() {
+        if args[i].is_empty() || args[i+1].is_empty() { fail Error { message: USAGE } }
+        settings.push(otorama.config.Setting { name: args[i].clone(), param: args[i+1].clone(), value: args[i+2].clone() })
+        i += 3
+    }
+    .Set(move settings)
 }
 
 priv fn receive(fd: std.os.Fd) -> str needs { std.os.Libc } fails { Error } {
@@ -311,6 +373,10 @@ pub fn Server.next(mut s: Server, now_ns: u64) -> Option<Request> needs { Unix }
         if slot == 0 {
             s.accept(now_ns)
             continue
+        }
+        if slot == s.peers.len() + 1 {
+            s.unsubscribe()
+            return .None
         }
         let i = slot - 1
         let fd = std.os.from_raw(s.peers[i].fd)
@@ -363,6 +429,14 @@ pub fn ctl(args: [str]) needs { Unix, std.sys.Env, std.sys.Stdio } fails { Error
         fail Error { message: "timed out waiting for control acknowledgement" }
     }
     let reply = receive(fd)?
+    if reply == "ok" && args[0] == "events" {
+        std.sys.Stdio.write_out("ready\n")?
+        loop {
+            let _ = wait(fd.borrow().raw_fd(), std.u64.MAX)?
+            let event = receive(fd)?
+            std.sys.Stdio.write_out("$event\n")?
+        }
+    }
     if reply == "ok" { return }
     if reply.starts_with("ok\n") && args[0] == "looks" {
         std.sys.Stdio.write_out(reply[3..reply.len()])?

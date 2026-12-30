@@ -159,11 +159,14 @@ priv fn destroy(proxy: u64, opcode: u32) needs { Wl } {
 @derive(Copy)
 priv struct Registry {
     compositor: u32 = 0
+    subcompositor: u32 = 0
     version: u32 = 0
     shell: u32 = 0
     xdg_manager: u32 = 0
     xdg_version: u32 = 0
     viewporter: u32 = 0
+    seat: u32 = 0
+    input: Option<std.ffi.MutPtr<Seat>> = .None
     outputs: u64 = 0
     failed: bool = false
 }
@@ -196,18 +199,28 @@ priv struct Output {
 }
 
 @c_fn("otorama_registry")
-pub fn registry_event(state: u64, _target: u64, opcode: u32, _message: u64, arguments: u64) -> i32 {
+pub fn registry_event(state: u64, target: u64, opcode: u32, _message: u64, arguments: u64) -> i32 {
     provide { std.Unsafe, Wl } {
         let registry = std.ffi.MutPtr.from_raw<Registry>(state)
         let args = std.ffi.Ptr.from_raw<u64>(arguments)
-        let id = uint(args, 0)
         let r = registry.read()
+        if r.input is .Some(ptr) {
+            let s = ptr.read()
+            if target == s.proxy || target == s.pointer {
+                seat_event(mut s, target, opcode, args)
+                ptr.write(s)
+                return 0
+            }
+        }
+        let id = uint(args, 0)
         if opcode == 0 {
             let name = args.read_at(1)
             let version = uint(args, 2)
             if Wl.compare(name, c"wl_compositor") == 0 {
                 r.compositor = id
                 r.version = version
+            } else if Wl.compare(name, c"wl_subcompositor") == 0 {
+                r.subcompositor = id
             } else if Wl.compare(name, c"zwlr_layer_shell_v1") == 0 {
                 r.shell = id
             } else if Wl.compare(name, c"zxdg_output_manager_v1") == 0 {
@@ -215,6 +228,8 @@ pub fn registry_event(state: u64, _target: u64, opcode: u32, _message: u64, argu
                 r.xdg_version = std.num.min(version, 3)
             } else if Wl.compare(name, c"wp_viewporter") == 0 {
                 r.viewporter = id
+            } else if Wl.compare(name, c"wl_seat") == 0 && r.seat == 0 && version >= 5 {
+                r.seat = id
             } else if Wl.compare(name, c"wl_output") == 0 {
                 let node = Wl.calloc(1, std.mem.size_of<Output>())
                 if node == 0 {
@@ -225,6 +240,8 @@ pub fn registry_event(state: u64, _target: u64, opcode: u32, _message: u64, argu
                 }
             }
         } else {
+            if r.seat == id { r.seat = 0 }
+            if r.subcompositor == id { r.subcompositor = 0 }
             let node = r.outputs
             while node != 0 {
                 let ptr = std.ffi.MutPtr.from_raw<Output>(node)
@@ -290,6 +307,7 @@ priv fn release_output(node: u64) -> u64 needs { Wl, std.Unsafe } {
 }
 
 priv fn release_registry(registry: std.ffi.MutPtr<Registry>) needs { Wl, std.Unsafe } {
+    release_seat(registry.read().input)
     let node = registry.read().outputs
     while node != 0 { node = release_output(node) }
     Wl.free(registry.raw())
@@ -532,6 +550,7 @@ priv struct Placement {
     buffer_width: i32
     buffer_height: i32
     buffer_scale: i32
+    inset: Option<i32> = .None
 }
 
 priv fn layout(mode: Mode) -> Placement {
@@ -551,11 +570,16 @@ priv struct Layer {
     callback: u64 = 0
     window: u64 = 0
     placement: Placement
+    interactive: bool = false
 }
 
 priv fn place(layer: Layer) needs { Wl } {
     let p = layer.placement
     send(layer.role, 0, p.logical_width.to_u64(), p.logical_height.to_u64())
+    if p.inset is .Some(n) {
+        let margins = [n.to_u64(), n.to_u64(), 0, 0]
+        let _ = Wl.marshal(layer.role, 3, 0, Wl.version(layer.role), 0, mut margins)
+    }
     send(layer.surface, 8, p.buffer_scale.to_u64(), 0)
     if layer.viewport != 0 { send(layer.viewport, 2, p.logical_width.to_u64(), p.logical_height.to_u64()) }
 }
@@ -566,7 +590,8 @@ priv fn open_layer(d: Display, output: u64, placement: Placement) -> Layer needs
     let version = Wl.version(d.compositor)
     let surface = construct(d.compositor, 0, core(c"wl_surface_interface")?, version, [0; 5])?
     errdefer destroy(surface, 0)
-    let role = construct(d.shell, 0, d.interfaces.add(1).raw(), 1, [0, surface, output, 1, c"otorama".as_ptr()])?
+    let level: u64 = if placement.inset.is_some() { 2 } else { 1 }
+    let role = construct(d.shell, 0, d.interfaces.add(1).raw(), 1, [0, surface, output, level, c"otorama".as_ptr()])?
     errdefer destroy(role, 7)
     events.write(Events { role })
     if Wl.listen(role, Wl.surface(), events.raw(), 0) != 0 {
@@ -578,12 +603,10 @@ priv fn open_layer(d: Display, output: u64, placement: Placement) -> Layer needs
     errdefer { if viewport != 0 { destroy(viewport, 0) } }
     let layer = Layer { surface, role, viewport, events, placement }
     place(layer)
-    send(role, 1, 5, 0)
+    send(role, 1, if placement.inset.is_some() { 9 } else { 5 }, 0)
     send(role, 2, std.u32.MAX.to_u64(), 0)
     send(role, 4, 0, 0)
-    let empty = construct(d.compositor, 1, core(c"wl_region_interface")?, version, [0; 5])?
-    send(surface, 5, empty, 0)
-    destroy(empty, 0)
+    input_region(d, surface, 0)?
     send(surface, 6, 0, 0)
     layer
 }

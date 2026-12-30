@@ -16,7 +16,7 @@ priv fn release_player(mut pane: Pane) needs { otorama.render.Gl } {
 }
 
 priv struct Replacement {
-    output: u32
+    target: Target
     stage: Option<otorama.render.Stage> = .None
     extras: Option<otorama.render.Extras> = .None
 }
@@ -34,26 +34,29 @@ priv fn replacements(mut h: Host, scene: otorama.config.Scene, candidate: otoram
     errdefer discard_stages(move out)
     if h.hidden { return .Some(move out) }
     let requests: Vec<otorama.render.Request> = []
-    for screen in h.display.screens {
-        let .Some(index) = scene.index(screen.name) else { continue }
+    for v in views(scene, h.display.screens) {
+        let screen = h.display.screens[v.screen]
+        let index = v.index
         let look = scene.looks[index]
-        let p = layout(screen.mode)
+        let p = v.placement
         let inputs = candidate.plans[index].inputs
+        if switch.is_some() && v.target.widget { continue }
         if switch.is_some() && scene.named(screen.name) {
             if h.scene.index(screen.name) is .Some(old) && inputs == h.renderer.live.plans[old].inputs &&
                 candidate.plans[index].layouts == h.renderer.live.plans[old].layouts { continue }
             discard_stages(move out)
             return .None
         }
-        if h.panes.find_index({ pane => pane.output == screen.id }) is .Some(i) && h.panes[i].player is .Some(player) {
+        if h.panes.find_index({ pane => pane.target == v.target && pane.layer.placement == p }) is .Some(i) && h.panes[i].player is .Some(player) {
             let old = h.panes[i].index
             if look.compatible(h.scene.looks[old]) && h.renderer.live.plans[old].layouts == candidate.plans[index].layouts {
                 let extras = player.stage.prepare(inputs, look.glow > 0.0) catch { e => fail otorama.render.Error.at(move e, look.path) }
-                out.push(Replacement { output: screen.id, extras: .Some(move extras) })
+                out.push(Replacement { target: v.target, extras: .Some(move extras) })
                 continue
             }
         }
-        requests.push(otorama.render.Request { output: screen.id, index, width: p.buffer_width, height: p.buffer_height })
+        requests.push(otorama.render.Request { slot: out.len(), index, width: p.buffer_width, height: p.buffer_height })
+        out.push(Replacement { target: v.target })
     }
     if requests.is_empty() { return .Some(move out) }
     let job = h.renderer.job()
@@ -72,9 +75,10 @@ priv fn replacements(mut h: Host, scene: otorama.config.Scene, candidate: otoram
             fail e
         }
     }
-    let offset = out.len()
+    let n: u64 = 0
     for stage in move stages {
-        out.push(Replacement { output: requests[out.len() - offset].output, stage: .Some(move stage) })
+        out[requests[n].slot].stage = .Some(move stage)
+        n += 1
     }
     if move status is .Err(err) { fail err }
     if h.hidden || !current(mut h, switch) {
@@ -84,17 +88,18 @@ priv fn replacements(mut h: Host, scene: otorama.config.Scene, candidate: otoram
     for i in 0..requests.len() {
         let index = requests[i].index
         let look = scene.looks[index]
-        if out[offset + i].stage.take() is .Some(stage) {
+        let slot = requests[i].slot
+        if out[slot].stage.take() is .Some(stage) {
             errdefer otorama.render.Stage.close(move stage)
             for pane in h.panes {
-                if pane.output != requests[i].output { continue }
+                if pane.target != out[slot].target || pane.target.widget { continue }
                 let old = h.scene.looks[pane.index]
                 if old.id != look.id && pane.player is .Some(p) && (pane.playing || old.keep || p.stage.fading()) {
                     stage.snapshot(p.stage, h.renderer.live.plans[pane.index])?
                 }
             }
             stage.attach(look, candidate.plans[index].inputs) catch { e => fail otorama.render.Error.at(move e, look.path) }
-            out[offset + i].stage = .Some(move stage)
+            out[slot].stage = .Some(move stage)
         }
     }
     .Some(move out)
@@ -174,7 +179,7 @@ priv fn play(
     let .Some(player) = pane.player.take() else { return pane.due }
     errdefer otorama.render.Stage.close(move player.stage)
     let windows = otorama.render.Windows {}
-    if (plan.inputs & 32 != 0 || (!between && scene.calm.is_some())) && hints(desk, pane.mode, now) is .Some(report) {
+    if !pane.target.widget && (plan.inputs & 32 != 0 || (!between && scene.calm.is_some())) && hints(desk, pane.mode, now) is .Some(report) {
         windows = move report
         if scene.calm.is_some() { pane.occupied = windows.count > 0 }
     }

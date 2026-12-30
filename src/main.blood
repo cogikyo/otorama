@@ -1,6 +1,6 @@
 namespace otorama
 
-priv const USAGE: str = "usage: otorama [--config PATH] [--hidden]\n       ${otorama.control.USAGE}"
+priv const USAGE: str = "usage: otorama [--config PATH] [--hidden] [--silent]\n       ${otorama.control.USAGE}"
 priv const M_ARENA_MAX: i32 = -8
 
 priv extern service Glibc {
@@ -27,6 +27,7 @@ priv fn cli(args: [str]) needs { Platform, std.sys.Env, std.tasks.Tasks } fails 
         return
     }
     let hidden = false
+    let silent = false
     let path: Option<str> = .None
     let i: u64 = 0
     while i < args.len() {
@@ -35,6 +36,8 @@ priv fn cli(args: [str]) needs { Platform, std.sys.Env, std.tasks.Tasks } fails 
             path = .Some(args[i].clone())
         } else if args[i] == "--hidden" && !hidden {
             hidden = true
+        } else if args[i] == "--silent" && !silent {
+            silent = true
         } else {
             fail DisplayError { reason: USAGE }
         }
@@ -44,7 +47,7 @@ priv fn cli(args: [str]) needs { Platform, std.sys.Env, std.tasks.Tasks } fails 
     let dir = std.path.parent(exe) ?? "."
     let data = if std.sys.Fs.exists("$dir/examples/lab.glsl")? { "$dir/examples" } else { "$dir/../share/otorama" }
     let library = otorama.config.Library { optional: path.is_none(), scene: path ?? config_path()?, data }
-    run(library, hidden)?
+    run(library, hidden, silent)?
 }
 
 pub fn main() -> u8 {

@@ -265,7 +265,7 @@ pub fn create(look: otorama.config.Look, inputs: u32, w: i32, h: i32) -> Stage n
 }
 
 @derive(Copy)
-pub struct Request { pub output: u32, pub index: u64, pub width: i32, pub height: i32 }
+pub struct Request { pub slot: u64, pub index: u64, pub width: i32, pub height: i32 }
 
 pub fn Job.upload(job: Job, requests: Vec<Request>, looks: Vec<otorama.config.Look>) -> Vec<Stage> needs { Egl, Gl } fails { Error } {
     let prior = enter(job)?
