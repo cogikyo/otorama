@@ -206,7 +206,7 @@ priv fn play(
         if scene.calm.is_some() { pane.occupied = windows.count > 0 }
     }
     if between {
-        steps(mut player, r, index, look, glide, analysis, cutoff, lead, windows)
+        steps(mut player, r, index, look, glide, analysis, cutoff, lead, windows, mut pane.pointer)
         otorama.render.flush()?
         pane.player = .Some(move player)
         return deadline(pane, plan, look.hz, lead)
@@ -217,7 +217,7 @@ priv fn play(
         player.stage.still(plan, look.still != .Clear, pane.level)
     } else {
         let interval = if pane.playing { previous } else { pane.interval }
-        draw(mut player, r, index, look, glide, analysis, engine, now, lead, windows, drawing, pane.playing, interval, pane.last)
+        draw(mut player, r, index, look, glide, analysis, engine, now, lead, windows, drawing, pane.playing, interval, pane.last, mut pane.pointer)
         player.stage.finish(plan, look.glow, pane.level)
     }
     if drawing || player.stage.fading() {
@@ -227,6 +227,7 @@ priv fn play(
     } else { pane.due = next.saturating_add(lead) }
     r.present(surface, false)?
     pane.dirty = false
+    pane.pointer.dirty = false
     pane.playing = drawing
     pane.active = active
     pane.last = cutoff
@@ -236,7 +237,7 @@ priv fn play(
 
 priv fn steps(
     mut player: Player, r: otorama.render.Renderer, index: u64, look: otorama.config.Look, glide: otorama.config.Glide,
-    analysis: otorama.spectrum.Analysis, cutoff: u64, lead: u64, windows: otorama.render.Windows,
+    analysis: otorama.spectrum.Analysis, cutoff: u64, lead: u64, windows: otorama.render.Windows, mut pointer: PointerState,
 ) needs { otorama.render.Gl } {
     let due = cutoff.saturating_sub(player.anchor) * look.hz / 1_000_000_000 + 1
     if due > player.tick + 4 {
@@ -244,23 +245,40 @@ priv fn steps(
         player.anchor = cutoff
         due = 1
     }
+    if player.tick >= due { return }
+    let n = due - player.tick
+    let from_x = pointer.step.x
+    let from_y = pointer.step.y
+    let dx = (pointer.x - from_x) / n.to_f32()
+    let dy = (pointer.y - from_y) / n.to_f32()
+    let pressed = pointer.step.pressed
     let dt: f32 = 1.0 / look.hz.to_f32()
+    let k: u64 = 0
     while player.tick < due {
         let stamp = player.stamp(player.tick, look.hz)
         let clock = otorama.render.Clock {
             time: seconds(stamp.saturating_sub(player.start)), dt, step: player.count.to_i32(), lead: seconds(lead)
         }
+        let ptr = if pointer.over {
+            let px = if k + 1 == n { pointer.x } else { from_x + dx * (k + 1).to_f32() }
+            let py = if k + 1 == n { pointer.y } else { from_y + dy * (k + 1).to_f32() }
+            let down: f32 = if pointer.down || (k == 0 && pressed) { 1.0 } else { 0.0 }
+            let press: f32 = if k == 0 && pressed { 1.0 } else { 0.0 }
+            otorama.render.Pointer { pos: [px, py, dx, dy], info: [1.0, down, press] }
+        } else { otorama.render.Pointer {} }
         player.sound.read(analysis, stamp + lead, lead, dt, true, r.live.plans[index].step, dt)
-        r.run(index, mut player.stage, look, .Step, clock, player.sound, windows, glide.colors(stamp + lead))
+        r.run(index, mut player.stage, look, .Step, clock, player.sound, windows, glide.colors(stamp + lead), ptr)
         player.count += 1
         player.tick += 1
+        k += 1
     }
+    pointer.step = Cursor { x: pointer.x, y: pointer.y }
 }
 
 priv fn draw(
     mut player: Player, r: otorama.render.Renderer, index: u64, look: otorama.config.Look, glide: otorama.config.Glide,
     analysis: otorama.spectrum.Analysis, engine: otorama.spectrum.Engine, now: u64, lead: u64,
-    windows: otorama.render.Windows, active: bool, playing: bool, interval: u64, last: u64,
+    windows: otorama.render.Windows, active: bool, playing: bool, interval: u64, last: u64, mut pointer: PointerState,
 ) needs { otorama.render.Gl } {
     let plan = r.live.plans[index]
     let cutoff = now.saturating_sub(lead)
@@ -274,15 +292,24 @@ priv fn draw(
     let clock = otorama.render.Clock { time: 0.0, dt: 0.0, step: 0, lead: seconds(lead) }
     if first && look.passes.any({ p => p.phase == .Init }) {
         player.sound.read(analysis, now, lead, 0.0, false, plan.init, seconds(interval))
-        r.run(index, mut player.stage, look, .Init, clock, player.sound, windows, glide.colors(now))
+        r.run(index, mut player.stage, look, .Init, clock, player.sound, windows, glide.colors(now), otorama.render.Pointer {})
     }
     if (first || active) && plan.steps {
-        steps(mut player, r, index, look, glide, analysis, cutoff, lead, windows)
+        steps(mut player, r, index, look, glide, analysis, cutoff, lead, windows, mut pointer)
     }
     clock.step = player.count.saturating_sub(1).to_i32()
     clock.time = seconds(cutoff.saturating_sub(player.start))
     clock.dt = seconds(elapsed)
     player.sound.read(analysis, now, lead, clock.dt, false, plan.draw, seconds(interval))
     if plan.draw & 16 != 0 { player.sound.detail(engine, cutoff, interval) }
-    r.run(index, mut player.stage, look, .Draw, clock, player.sound, windows, glide.colors(now))
+    let ptr = if pointer.over {
+        let dx = pointer.x - pointer.draw.x
+        let dy = pointer.y - pointer.draw.y
+        let down: f32 = if pointer.down || pointer.draw.pressed { 1.0 } else { 0.0 }
+        let press: f32 = if pointer.draw.pressed { 1.0 } else { 0.0 }
+        otorama.render.Pointer { pos: [pointer.x, pointer.y, dx, dy], info: [1.0, down, press] }
+    } else { otorama.render.Pointer {} }
+    pointer.draw = Cursor { x: pointer.x, y: pointer.y }
+    if !plan.steps { pointer.step = Cursor { x: pointer.x, y: pointer.y } }
+    r.run(index, mut player.stage, look, .Draw, clock, player.sound, windows, glide.colors(now), ptr)
 }

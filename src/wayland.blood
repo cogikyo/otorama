@@ -128,6 +128,21 @@ priv fn protocols(
         name: c"wp_viewport".as_ptr()
         method_count: 3, methods: messages.add(21).raw()
     })
+    types.write_at(13, interfaces.add(7).raw())
+    types.write_at(14, core(c"wl_pointer_interface")?)
+    messages.write_at(24, message(c"destroy", c"", plain))
+    messages.write_at(25, message(c"get_pointer", c"no", types.add(13).raw()))
+    messages.write_at(26, message(c"get_tablet_tool_v2", c"no", plain))
+    messages.write_at(27, message(c"destroy", c"", plain))
+    messages.write_at(28, message(c"set_shape", c"uu", plain))
+    interfaces.write_at(6, Interface {
+        name: c"wp_cursor_shape_manager_v1".as_ptr()
+        method_count: 3, methods: messages.add(24).raw()
+    })
+    interfaces.write_at(7, Interface {
+        name: c"wp_cursor_shape_device_v1".as_ptr()
+        method_count: 2, methods: messages.add(27).raw()
+    })
 }
 
 priv fn uint(args: std.ffi.Ptr<u64>, index: u64) -> u32 needs { std.Unsafe } {
@@ -165,6 +180,7 @@ priv struct Registry {
     xdg_manager: u32 = 0
     xdg_version: u32 = 0
     viewporter: u32 = 0
+    cursor_shape: u32 = 0
     seat: u32 = 0
     input: Option<std.ffi.MutPtr<Seat>> = .None
     outputs: u64 = 0
@@ -228,6 +244,8 @@ pub fn registry_event(state: u64, target: u64, opcode: u32, _message: u64, argum
                 r.xdg_version = std.num.min(version, 3)
             } else if Wl.compare(name, c"wp_viewporter") == 0 {
                 r.viewporter = id
+            } else if Wl.compare(name, c"wp_cursor_shape_manager_v1") == 0 {
+                r.cursor_shape = id
             } else if Wl.compare(name, c"wl_seat") == 0 && r.seat == 0 && version >= 5 {
                 r.seat = id
             } else if Wl.compare(name, c"wl_output") == 0 {
@@ -328,6 +346,8 @@ priv struct Display {
     shell: u64
     xdg_manager: u64
     viewporter: u64
+    cursor_shape: u64
+    cursor_device: u64 = 0
     interfaces: std.ffi.MutPtr<Interface>
     messages: std.ffi.MutPtr<Message>
     types: std.ffi.MutPtr<u64>
@@ -340,11 +360,11 @@ priv fn connect() -> Display needs { Wl, std.Unsafe } fails { DisplayError } {
     let handle = Wl.connect(0)
     if handle == 0 { fail DisplayError { reason: "cannot connect to Wayland display" } }
     errdefer Wl.disconnect(handle)
-    let interfaces = allocate<Interface>(6)?
+    let interfaces = allocate<Interface>(8)?
     errdefer Wl.free(interfaces.raw())
-    let messages = allocate<Message>(24)?
+    let messages = allocate<Message>(29)?
     errdefer Wl.free(messages.raw())
-    let types = allocate<u64>(13)?
+    let types = allocate<u64>(15)?
     errdefer Wl.free(types.raw())
     protocols(interfaces, messages, types)?
     let callback = core(c"wl_callback_interface")?
@@ -365,22 +385,29 @@ priv fn connect() -> Display needs { Wl, std.Unsafe } fails { DisplayError } {
     let shell = bind(registry, r.shell, interfaces.raw(), 1)?
     errdefer Wl.destroy(shell)
     let xdg_manager: u64 = 0
+    errdefer { if xdg_manager != 0 { destroy(xdg_manager, 0) } }
     let viewporter: u64 = 0
+    errdefer { if viewporter != 0 { destroy(viewporter, 0) } }
     if r.xdg_manager != 0 && r.viewporter != 0 {
         xdg_manager = bind(registry, r.xdg_manager, interfaces.add(2).raw(), r.xdg_version)?
-        errdefer destroy(xdg_manager, 0)
         viewporter = bind(registry, r.viewporter, interfaces.add(4).raw(), 1)?
     }
-    Display { handle, registry, globals, compositor, shell, xdg_manager, viewporter, interfaces, messages, types, callback }
+    let cursor_shape: u64 = 0
+    if r.cursor_shape != 0 {
+        cursor_shape = bind(registry, r.cursor_shape, interfaces.add(6).raw(), 1)?
+    }
+    Display { handle, registry, globals, compositor, shell, xdg_manager, viewporter, cursor_shape, interfaces, messages, types, callback }
 }
 
 priv fn disconnect(move d: Display) needs { Wl, std.Unsafe } {
+    if d.cursor_device != 0 { destroy(d.cursor_device, 0) }
     if d.viewporter != 0 { destroy(d.viewporter, 0) }
     if d.xdg_manager != 0 { destroy(d.xdg_manager, 0) }
     Wl.destroy(d.shell)
     Wl.destroy(d.compositor)
     Wl.destroy(d.registry)
     release_registry(d.globals)
+    if d.cursor_shape != 0 { destroy(d.cursor_shape, 0) }
     Wl.disconnect(d.handle)
     Wl.free(d.types.raw())
     Wl.free(d.messages.raw())
@@ -584,7 +611,7 @@ priv fn place(layer: Layer) needs { Wl } {
     if layer.viewport != 0 { send(layer.viewport, 2, p.logical_width.to_u64(), p.logical_height.to_u64()) }
 }
 
-priv fn open_layer(d: Display, output: u64, placement: Placement) -> Layer needs { Wl, std.Unsafe } fails { DisplayError } {
+priv fn open_layer(d: Display, output: u64, placement: Placement, interactive: bool) -> Layer needs { Wl, std.Unsafe } fails { DisplayError } {
     let events = allocate<Events>(1)?
     errdefer Wl.free(events.raw())
     let version = Wl.version(d.compositor)
@@ -601,12 +628,12 @@ priv fn open_layer(d: Display, output: u64, placement: Placement) -> Layer needs
         construct(d.viewporter, 1, d.interfaces.add(5).raw(), 1, [0, surface, 0, 0, 0])?
     }
     errdefer { if viewport != 0 { destroy(viewport, 0) } }
-    let layer = Layer { surface, role, viewport, events, placement }
+    let layer = Layer { surface, role, viewport, events, placement, interactive }
     place(layer)
     send(role, 1, if placement.inset.is_some() { 9 } else { 5 }, 0)
     send(role, 2, std.u32.MAX.to_u64(), 0)
     send(role, 4, 0, 0)
-    input_region(d, surface, 0)?
+    if interactive { send(surface, 5, 0, 0) } else { input_region(d, surface, 0)? }
     send(surface, 6, 0, 0)
     layer
 }

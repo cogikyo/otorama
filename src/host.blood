@@ -56,6 +56,7 @@ priv struct Pane {
     last: u64 = 0
     dirty: bool = true
     due: u64 = 0
+    pointer: PointerState = PointerState {}
 }
 
 priv struct Host {
@@ -133,12 +134,13 @@ priv fn reconcile(mut h: Host, switch: Option<Switch>) needs { Wl, otorama.rende
         let p = v.placement
         let refresh = screen.mode.refresh.to_u64()
         let period = if refresh == 0 { 16_666_667 } else { 1_000_000_000_000 / refresh }
+        let bg_interactive = !v.target.widget && (h.renderer.live.plans[index].inputs & 64 != 0)
         let pane = for i in 0..old.len() {
             if old[i].target == v.target && !old[i].layer.events.read().closed {
                 break old.swap_remove(i) catch { NotFound { .. } => fail DisplayError { reason: "lost layer during layout" } }
             }
         } else {
-            Pane { target: v.target, index, period, layer: open_layer(h.display, screen.proxy, p)? }
+            Pane { target: v.target, index, period, layer: open_layer(h.display, screen.proxy, p, bg_interactive)? }
         }
         pane.index = index
         pane.period = period
@@ -147,8 +149,12 @@ priv fn reconcile(mut h: Host, switch: Option<Switch>) needs { Wl, otorama.rende
         if pane.layer.placement != p {
             release_player(mut pane)
             reposition(mut pane.layer, p)
-            if pane.layer.interactive { input_region(h.display, pane.layer.surface, p.logical_width)? }
+            if pane.layer.interactive && v.target.widget { input_region(h.display, pane.layer.surface, p.logical_width)? }
             pane.dirty = true
+        }
+        if !v.target.widget && pane.layer.interactive != bg_interactive {
+            set_background_input(h.display, mut pane.layer, bg_interactive)?
+            if !bg_interactive { pane.pointer = PointerState {} }
         }
         if switch.is_none() || (!v.target.widget && !h.scene.named(screen.name)) { pane.dirty = true }
         h.panes.push(move pane)
@@ -172,6 +178,7 @@ priv fn paint(mut h: Host, samples: bool) -> (u64, bool) needs { Wl, std.Unsafe,
     }
     for pane in mut h.panes {
         let look = h.scene.looks[pane.index]
+        let plan = h.renderer.live.plans[pane.index]
         let wait = h.delay.saturating_sub(pane.period)
         let cutoff = now.saturating_sub(wait)
         let overdue = pane.layer.callback != 0 && now >= pane.due + pane.interval
@@ -182,7 +189,9 @@ priv fn paint(mut h: Host, samples: bool) -> (u64, bool) needs { Wl, std.Unsafe,
         let pending = pane.dirty && pane.layer.callback != 0
         if overdue || pending {
             let (last, _) = h.analysis.activity(cutoff)
-            if last != 0 && last + std.num.max(look.settle, pane.interval) > cutoff {
+            let ptr_alive = !pane.target.widget && (plan.inputs & 64 != 0) &&
+                pointer_active(pane.pointer, now, std.num.max(look.settle, pane.interval), false)
+            if (last != 0 && last + std.num.max(look.settle, pane.interval) > cutoff) || ptr_alive {
                 waiting = waiting || pending
             } else if overdue {
                 pane.dirty = pane.dirty || (pane.playing && look.still == .Clear)
@@ -198,7 +207,11 @@ priv fn paint(mut h: Host, samples: bool) -> (u64, bool) needs { Wl, std.Unsafe,
         let asleep = !h.desk.asleep.is_empty() && h.desk.stamp != 0 && now.saturating_sub(h.desk.stamp) <= 250000000 &&
             h.display.screens.any({ screen => screen.id == pane.target.output && h.desk.asleep.contains(screen.name) })
         let settle = if asleep { std.num.max(look.settle, otorama.spectrum.GAP_NS) } else { look.settle }
-        let active = last != 0 && (last > pane.last || last + settle > cutoff)
+        let sound_active = last != 0 && (last > pane.last || last + settle > cutoff)
+        let ptr_active = !pane.target.widget && (plan.inputs & 64 != 0) &&
+            pointer_active(pane.pointer, now, look.settle, !asleep)
+        let active = sound_active || ptr_active
+        if ptr_active && !pane.playing { pane.due = 0 }
         if active && !pane.active && pane.playing && pane.due > now {
             let fast = interval(pane, h.scene, look.still, true)
             if fast < pane.interval {
@@ -207,7 +220,7 @@ priv fn paint(mut h: Host, samples: bool) -> (u64, bool) needs { Wl, std.Unsafe,
             }
         }
         if !samples && !pane.dirty && pane.due > now {
-            let wake = deadline(pane, h.renderer.live.plans[pane.index], look.hz, wait)
+            let wake = deadline(pane, plan, look.hz, wait)
             if wake > now {
                 next = std.num.min(next, wake)
                 continue
@@ -215,7 +228,7 @@ priv fn paint(mut h: Host, samples: bool) -> (u64, bool) needs { Wl, std.Unsafe,
         }
         let drawing = active || look.still is .Rate(_)
         if !pane.target.widget && (!pane.playing || pane.dirty) && (drawing || (pane.dirty && look.still == .Keep)) &&
-            (h.scene.calm.is_some() || h.renderer.live.plans[pane.index].inputs & 32 != 0) &&
+            (h.scene.calm.is_some() || plan.inputs & 32 != 0) &&
             pending_windows(h.desk, now) is .Some(deadline) {
             waiting = true
             pane.due = 0
@@ -428,7 +441,7 @@ priv fn command(mut h: Host, move request: otorama.control.Request, busy: bool) 
             if !h.server.subscribe(id, move name) { return }
             if interactive(h) {
                 for pane in mut h.panes {
-                    if pane.layer.interactive { set_input(h.display, mut pane.layer, false)? }
+                    if pane.target.widget && pane.layer.interactive { set_input(h.display, mut pane.layer, false)? }
                 }
                 if h.handoff.take() is .Some(old) { close_fence(move old) }
                 h.handoff = .Some(sync(h.display)?)
@@ -545,6 +558,7 @@ priv fn drive(mut h: Host, work: Work) -> Option<Switch> needs { Platform } fail
                 if switching { h.boundary = now }
                 reconcile(mut h, .None)?
             }
+            drain_pointer(mut h, now)
             let next = std.u64.MAX
             let moving = false
             let calm = h.scene.calm.is_some()

@@ -38,6 +38,7 @@ If more are due, discard the backlog and run one step at the current speaker tim
 After `settle_s`, clear once or keep the last picture and stop drawing and polling windows, or keep drawing at a numeric `still` rate (10–60 fps).
 A numeric `still` look runs continuously in silence, polls Hyprland at rest only for its own window inputs or `[calm]`, keeps its state across audio route or delay changes, and pauses on its pending frame callback when a screen sleeps.
 Wake for sound, edits, commands or display changes.
+Background looks that read `uPointer` or `uPointerInfo` also wake and hold full rate while the primary button is held and for `settle_s` after the last pointer event, measured on monotonic time without audio delay.
 
 With [song palettes](README.md#choose-colors-by-song), wait for the opening or ongoing audio matcher to confirm a saved map, even mid-song without a drop.
 Use the same split as two automatic looks: scores 0–178 choose the first palette and 179–255 the second.
@@ -47,7 +48,8 @@ Retarget from the current colors and count elapsed time at rest without extendin
 
 ## Desktop
 
-Use a full-screen `bottom` layer with namespace `otorama`, exclusive zone −1, no keyboard interaction and an empty, non-null input region.
+Use a full-screen `bottom` layer with namespace `otorama`, exclusive zone −1, no keyboard interaction and an empty, non-null input region by default.
+When a background look reads `uPointer` or `uPointerInfo`, opt into background pointer input with a null input region, bind `wl_seat`, and set the default cursor shape on enter through `wp_cursor_shape_manager_v1` when available.
 Wait for `configure` before the first buffer.
 Respect each screen's scale, rotation, refresh and hotplug events.
 Release EGL surfaces before Wayland windows.

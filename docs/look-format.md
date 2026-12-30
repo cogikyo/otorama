@@ -8,7 +8,7 @@ Otorama looks for `looks/NAME/` beside the [scene file](../README.md#save-a-scen
 `./otorama ctl looks` lists the names. `./otorama ctl look NAME` switches all selected screens without saving the change.
 
 - [Settings](#settings-in-looktoml), [textures](#textures), [buffers](#buffers) and [passes](#passes)
-- [Shader inputs](#shader-inputs): time, sound, windows and colors
+- [Shader inputs](#shader-inputs): time, sound, windows, pointer and colors
 - [Output, glow and rest](#output-and-finish)
 - [Errors and live edits](#files-errors-and-live-edits) and [limits](#limits)
 - [Exact engine behavior](#exact-engine-behavior), for matching numbers or working on Otorama itself
@@ -316,6 +316,26 @@ Floating windows can move without warning, so their estimate stops at 0.4.
 Use this value to soften an effect near windows. It isn't compositor alpha or an exact mask.
 The studio knows the animation in advance and reports the scripted opacity instead, skipping fully transparent windows.
 
+### Pointer
+
+| Input               | Value                                          |
+| ------------------- | ---------------------------------------------- |
+| `vec4 uPointer`     | Cursor `(x, y)` UV and `(dx, dy)` displacement |
+| `vec3 uPointerInfo` | `(over, down, press)`, each 0 or 1             |
+
+Background pointer input is opt-in.
+Only background looks that reference `uPointer` or `uPointerInfo` accept pointer events; other looks stay click-through.
+Both inputs are available in `init`, `step` and `draw`, and are always zero in `init`, when `over` is zero, and in the studio.
+
+- **Coordinates** match `uv` and `uWindows`: `(0, 0)` at the bottom left and `(1, 1)` at the top right of this output's uncovered background.
+- **Displacement `(dx, dy)`** is the UV travel since the previous `step` or `draw`, with independent cursors for `step` and `draw`.
+  - Entering the surface anchors the previous position to the entry point, so an enter without later motion gives zero delta.
+  - Multi-tick `step` batches split travel linearly across ticks.
+- **State `(over, down, press)`** tracks focus and the primary button (`BTN_LEFT`).
+  - `over` is 1 while the cursor rests on this output's uncovered background.
+  - `down` is 1 while the primary button is held on the surface, or latched for one snapshot after a press and release between snapshots.
+  - `press` is 1 for one `draw` snapshot and the first tick of a `step` batch after a primary-button press.
+
 ### Album colors
 
 `vec3 uAlbum[5]` holds five sRGB colors with components from 0 to 1.
@@ -360,6 +380,7 @@ Time and look state run on without a jump when sound starts or stops.
 At rest, Otorama polls windows only if the look reads windows or the scene enables `[calm]`, and pauses when the screen sleeps.
 
 Sound wakes a `"clear"` or `"keep"` look with fresh windows, aged audio and one new step, keeping its stored state without replaying the time spent resting.
+On a background look that reads `uPointer` or `uPointerInfo`, pointer activity also wakes the look and holds full rate while the primary button is held and for `settle_s` after the last pointer event.
 An edit made at rest on `"clear"` or `"keep"` may repaint once; if it keeps the look's state, that repaint skips `step`.
 
 ## Files, errors and live edits
@@ -553,6 +574,7 @@ The studio ignores `[calm]`.
 ### Rest
 
 Full-rate painting continues for `settle_s` after the last speaker timestamp above the threshold.
+For background looks reading `uPointer` or `uPointerInfo`, full-rate painting also continues while the primary button is held and for `settle_s` after the last pointer event, measured on monotonic time independently of audio delay.
 The host never reads GPU state back to decide whether a look is alive.
 With `"clear"` or `"keep"`, rest stops ticks, paints, callbacks, commits and window polling.
 With an integer `still`, rest caps the picture interval with the same whole-refresh spacing as `max_fps`, keeps fixed steps running, and lifts the cap on the next refresh when sound arrives.

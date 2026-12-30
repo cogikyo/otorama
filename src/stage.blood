@@ -39,6 +39,12 @@ pub struct Windows {
 }
 
 @derive(Copy)
+pub struct Pointer {
+    pub pos: [f32; 4] = [0.0; 4]
+    pub info: [f32; 3] = [0.0; 3]
+}
+
+@derive(Copy)
 pub struct Clock {
     pub time: f32
     pub dt: f32
@@ -405,7 +411,7 @@ pub fn Renderer.present(r: Renderer, surface: Surface, clear: bool) needs { Egl,
 
 pub fn Renderer.run(
     r: Renderer, plan_index: u64, mut s: Stage, look: otorama.config.Look,
-    phase: otorama.config.Phase, clock: Clock, audio: otorama.spectrum.Sound, windows: Windows, album: [f32],
+    phase: otorama.config.Phase, clock: Clock, audio: otorama.spectrum.Sound, windows: Windows, album: [f32], pointer: Pointer,
 ) needs { Gl } {
     let plan = r.live.plans[plan_index]
     let stage = s.images[s.main]
@@ -462,6 +468,8 @@ pub fn Renderer.run(
                 .Windows => Gl.quads(loc, slot.count, windows.boxes)
                 .Info => Gl.triples(loc, slot.count, windows.info)
                 .Album => Gl.triples(loc, slot.count, album)
+                .Pointer => Gl.quads(loc, 1, pointer.pos)
+                .PointerInfo => Gl.triples(loc, 1, pointer.info)
                 .Param(index) => match look.params[index].value {
                     .Float(v) => Gl.scalar(loc, v)
                     .Rgb(x, y, z) => Gl.rgb(loc, x, y, z)

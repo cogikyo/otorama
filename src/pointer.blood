@@ -7,39 +7,107 @@ priv enum Action { Click, Up, Down }
 priv struct Intent { surface: u64, action: Action, x: i32, y: i32 }
 
 @derive(Copy)
+priv struct Cursor {
+    x: f32 = 0.0
+    y: f32 = 0.0
+    pressed: bool = false
+}
+
+@derive(Copy)
+priv struct PointerState {
+    over: bool = false
+    x: f32 = 0.0
+    y: f32 = 0.0
+    down: bool = false
+    step: Cursor = Cursor {}
+    draw: Cursor = Cursor {}
+    last: u64 = 0
+    dirty: bool = false
+}
+
+priv fn pointer_active(p: PointerState, now: u64, hold: u64, repaint: bool) -> bool {
+    p.down || (repaint && p.dirty) || (p.last != 0 && p.last + hold > now)
+}
+
+@derive(Copy)
 priv struct Seat {
-    id: u32
     proxy: u64
     pointer: u64 = 0
-    capable: Option<bool> = .None
     surface: u64 = 0
-    x: i32 = 0
-    y: i32 = 0
     queue: std.ffi.MutPtr<Intent>
-    count: u64 = 0
+    id: u32
+    fx: i32 = 0
+    fy: i32 = 0
+    enter_fx: i32 = 0
+    enter_fy: i32 = 0
+    enter_serial: u32 = 0
+    capable: Option<bool> = .None
+    count: u8 = 0
+    entered: bool = false
+    down: bool = false
+    pressed: bool = false
+    changed: bool = false
 }
 
 priv const LIMIT: u64 = 32
 
+priv fn sint(args: std.ffi.Ptr<u64>, index: u64) -> i32 needs { std.Unsafe } {
+    std.ffi.Ptr.from_raw<i32>(args.add(index).raw()).read()
+}
+
 priv fn seat_event(mut s: Seat, target: u64, opcode: u32, args: std.ffi.Ptr<u64>) needs { std.Unsafe } {
     if target == s.proxy {
         if opcode == 0 { s.capable = .Some(uint(args, 0) & 1 != 0) }
-    } else if opcode == 0 || opcode == 2 {
-        if opcode == 0 { s.surface = args.read_at(1) }
-        let i: u64 = if opcode == 0 { 2 } else { 1 }
-        s.x = std.ffi.Ptr.from_raw<i32>(args.add(i).raw()).read() >> 8
-        s.y = std.ffi.Ptr.from_raw<i32>(args.add(i + 1).raw()).read() >> 8
+    } else if opcode == 0 {
+        let fx = sint(args, 2)
+        let fy = sint(args, 3)
+        s.surface = args.read_at(1)
+        s.fx = fx
+        s.fy = fy
+        s.enter_fx = fx
+        s.enter_fy = fy
+        s.enter_serial = uint(args, 0)
+        s.entered = true
+        s.down = false
+        s.pressed = false
+        s.changed = true
     } else if opcode == 1 {
         s.surface = 0
-    } else if s.surface != 0 && s.count < LIMIT {
-        let action: Action = if opcode == 3 && uint(args, 2) == 272 && uint(args, 3) == 1 {
-            .Click
-        } else if opcode == 4 && uint(args, 1) == 0 {
-            let delta = std.ffi.Ptr.from_raw<i32>(args.add(2).raw()).read()
-            if delta == 0 { return }
-            if delta < 0 { .Up } else { .Down }
-        } else { return }
-        s.queue.write_at(s.count, Intent { surface: s.surface, action, x: s.x, y: s.y })
+        s.entered = false
+        s.down = false
+        s.pressed = false
+        s.changed = true
+    } else if opcode == 2 {
+        s.fx = sint(args, 1)
+        s.fy = sint(args, 2)
+        if s.surface != 0 {
+            if s.enter_fx < 0 || s.enter_fy < 0 {
+                s.enter_fx = s.fx
+                s.enter_fy = s.fy
+            }
+            s.changed = true
+        }
+    } else if opcode == 3 && s.surface != 0 {
+        if uint(args, 2) == 272 {
+            let pressed = uint(args, 3) == 1
+            if pressed {
+                s.down = true
+                s.pressed = true
+                s.changed = true
+                if s.count.to_u64() < LIMIT {
+                    s.queue.write_at(s.count.to_u64(), Intent { surface: s.surface, action: .Click, x: s.fx >> 8, y: s.fy >> 8 })
+                    s.count += 1
+                }
+            } else if s.down {
+                s.down = false
+                s.changed = true
+            }
+        }
+    } else if opcode == 4 && s.surface != 0 && s.count.to_u64() < LIMIT && uint(args, 1) == 0 {
+        let delta = sint(args, 2)
+        if delta == 0 { return }
+        let action: Action = if delta < 0 { .Up } else { .Down }
+        s.queue.write_at(s.count.to_u64(), Intent { surface: s.surface, action, x: s.fx >> 8, y: s.fy >> 8 })
         s.count += 1
     }
 }
@@ -53,10 +121,14 @@ priv fn release_seat(input: Option<std.ffi.MutPtr<Seat>>) needs { Wl, std.Unsafe
     Wl.free(ptr.raw())
 }
 
-priv fn seat(d: Display, enabled: bool) needs { Wl, std.Unsafe } fails { DisplayError } {
+priv fn seat(mut d: Display, enabled: bool) needs { Wl, std.Unsafe } fails { DisplayError } {
     let r = d.globals.read()
     let id = if enabled { r.seat } else { 0 }
     if r.input is .Some(ptr) && ptr.read().id != id {
+        if d.cursor_device != 0 {
+            destroy(d.cursor_device, 0)
+            d.cursor_device = 0
+        }
         release_seat(r.input.take())
         d.globals.write(r)
     }
@@ -77,8 +149,15 @@ priv fn seat(d: Display, enabled: bool) needs { Wl, std.Unsafe } fails { Display
     if s.capable == .Some(true) && s.pointer == 0 {
         s.pointer = construct(s.proxy, 0, core(c"wl_pointer_interface")?, 5, [0; 5])?
         ptr.write(s)
+        if d.cursor_shape != 0 {
+            d.cursor_device = construct(d.cursor_shape, 1, d.interfaces.add(7).raw(), 1, [0, s.pointer, 0, 0, 0])?
+        }
         if Wl.listen(s.pointer, Wl.registry(), d.globals.raw(), 0) != 0 { fail DisplayError { reason: "cannot listen for pointer events" } }
     } else if s.capable == .Some(false) && s.pointer != 0 {
+        if d.cursor_device != 0 {
+            destroy(d.cursor_device, 0)
+            d.cursor_device = 0
+        }
         destroy(s.pointer, 1)
         ptr.write(Seat { id, proxy: s.proxy, queue: s.queue, capable: .Some(false) })
     }
@@ -113,15 +192,77 @@ priv fn set_input(display: Display, mut layer: Layer, enabled: bool) needs { Wl 
     send(layer.surface, 6, 0, 0)
 }
 
+priv fn set_background_input(display: Display, mut layer: Layer, enabled: bool) needs { Wl } fails { DisplayError } {
+    layer.interactive = enabled
+    if enabled { send(layer.surface, 5, 0, 0) }
+    else { input_region(display, layer.surface, 0)? }
+    send(layer.surface, 6, 0, 0)
+}
+
+priv fn uv(fx: i32, fy: i32, p: Placement) -> (f32, f32) {
+    if p.logical_width <= 0 || p.logical_height <= 0 { return (0.0, 0.0) }
+    let u = std.f32.clamp((fx.to_f32() / 256.0) / p.logical_width.to_f32(), 0.0, 1.0)
+    let v = std.f32.clamp(1.0 - (fy.to_f32() / 256.0) / p.logical_height.to_f32(), 0.0, 1.0)
+    (u, v)
+}
+
+priv fn drain_pointer(mut h: Host, now: u64) needs { Wl, std.Unsafe } {
+    let s = if h.display.globals.read().input is .Some(ptr) {
+        let current = ptr.read()
+        if current.changed {
+            ptr.write(Seat { entered: false, pressed: false, changed: false, ..current })
+        }
+        current
+    } else {
+        Seat { id: 0, proxy: 0, queue: std.ffi.MutPtr.from_raw<Intent>(0) }
+    }
+    let cursor_device = h.display.cursor_device
+    for pane in mut h.panes {
+        if pane.target.widget || !pane.layer.interactive || pane.layer.events.read().closed { continue }
+        if pane.layer.surface == s.surface {
+            if s.enter_fx < 0 || s.enter_fy < 0 {
+                if s.entered && cursor_device != 0 {
+                    send(cursor_device, 1, s.enter_serial.to_u64(), 1)
+                }
+                if pane.pointer.over {
+                    pane.pointer = PointerState { last: now, dirty: true }
+                }
+                continue
+            }
+            if !s.changed && pane.pointer.over { continue }
+            let (u, v) = uv(s.fx, s.fy, pane.layer.placement)
+            if s.entered || !pane.pointer.over {
+                let (au, av) = if s.entered { uv(s.enter_fx, s.enter_fy, pane.layer.placement) } else { (u, v) }
+                pane.pointer.step = Cursor { x: au, y: av, pressed: s.pressed }
+                pane.pointer.draw = Cursor { x: au, y: av, pressed: s.pressed }
+                if s.entered && cursor_device != 0 {
+                    send(cursor_device, 1, s.enter_serial.to_u64(), 1)
+                }
+            } else if s.pressed {
+                pane.pointer.step.pressed = true
+                pane.pointer.draw.pressed = true
+            }
+            pane.pointer.over = true
+            pane.pointer.x = u
+            pane.pointer.y = v
+            pane.pointer.down = s.down
+            pane.pointer.last = now
+            pane.pointer.dirty = true
+        } else if pane.pointer.over {
+            pane.pointer = PointerState { last: now, dirty: true }
+        }
+    }
+}
+
 priv fn deliver(mut h: Host, ptr: std.ffi.MutPtr<Seat>) needs { std.Unsafe, otorama.control.Unix } {
     let s = ptr.read()
     if s.count == 0 || h.server.starting() { return }
     ptr.write(Seat { count: 0, ..s })
     if !interactive(h) { return }
-    for i in 0..s.count {
+    for i in 0..s.count.to_u64() {
         let event = s.queue.read_at(i)
         for pane in h.panes {
-            if !pane.layer.interactive || pane.layer.surface != event.surface || pane.layer.events.read().closed { continue }
+            if !pane.target.widget || !pane.layer.interactive || pane.layer.surface != event.surface || pane.layer.events.read().closed { continue }
             if !inside(event.x, event.y, pane.layer.placement.logical_width) { continue }
             h.server.emit(match event.action { .Click => "click", .Up => "up", .Down => "down" })
         }
@@ -150,7 +291,7 @@ priv fn refocus(d: Display, renderer: otorama.render.Renderer, parent: u64) need
 }
 
 priv fn route(mut h: Host, now: u64) -> u64 needs { Wl, std.Unsafe, otorama.control.Unix, otorama.render.Egl, otorama.render.Gl } fails { DisplayError, otorama.render.Error } {
-    seat(h.display, !h.hidden && h.scene.widget.is_some())?
+    seat(mut h.display, !h.hidden && (h.scene.widget.is_some() || h.inputs & 64 != 0))?
     let input = h.display.globals.read().input
     let active = interactive(h)
     let ready = active && h.handoff.is_none() && input is .Some(ptr) && ptr.read().pointer != 0
@@ -171,7 +312,7 @@ priv fn route(mut h: Host, now: u64) -> u64 needs { Wl, std.Unsafe, otorama.cont
                 logical_width: 1, logical_height: 1, inset: pane.layer.placement.inset
                 buffer_width: 1, buffer_height: 1, buffer_scale: 1
             }
-            let layer = open_layer(h.display, h.display.screens[i].proxy, pixel)?
+            let layer = open_layer(h.display, h.display.screens[i].proxy, pixel, false)?
             pane.rebase = .Some(Refresh { layer: move layer, until: now + 150_000_000 })
         }
         let .Some(refresh) = pane.rebase.take() else { continue }
@@ -196,7 +337,7 @@ priv fn route(mut h: Host, now: u64) -> u64 needs { Wl, std.Unsafe, otorama.cont
         }
     }
     if h.routing.is_empty() { return next }
-    if ready && missing && (now < h.route_by || !h.panes.any({ p => p.layer.interactive })) { pending = true }
+    if ready && missing && (now < h.route_by || !h.panes.any({ p => p.target.widget && p.layer.interactive })) { pending = true }
     if pending || next != std.u64.MAX {
         if now < h.route_by { return std.num.min(next, h.route_by) }
         for id in h.routing { h.server.reply(id, "widget input not ready") }

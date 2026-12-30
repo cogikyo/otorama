@@ -38,6 +38,8 @@ class Player:
             "uKind": 0,
             "uSize": self.m.size,
             "uCount": self.desktop.count,
+            "uPointer": (0.0, 0.0, 0.0, 0.0),
+            "uPointerInfo": (0.0, 0.0, 0.0),
         }
         for name, array in self.audio.textures.items():
             if name != "uHistory" or self.history_row != self.audio.row:

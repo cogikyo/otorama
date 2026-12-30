@@ -23,7 +23,7 @@ priv const COMMAND: str = """
 
 @derive(Copy)
 priv enum Source {
-    Time, Dt, Step, Kind, Size, Lead, Ahead, NowRow, Build, Drop, Hit, Count, Windows, Info, Album
+    Time, Dt, Step, Kind, Size, Lead, Ahead, NowRow, Build, Drop, Hit, Count, Windows, Info, Album, Pointer, PointerInfo
     Param(u64)
     Sample { index: u64, unit: u32 }
     Image { index: u64, unit: u32 }
@@ -285,6 +285,8 @@ priv fn kernel(pass: otorama.config.Pass, look: otorama.config.Look, mut work: u
             "uCount" => (.Count, 0x1404)
             "uKind" => (.Kind, 0x1404)
             "uSize" => (.Size, 0x8B50)
+            "uPointer" => (.Pointer, 0x8B52)
+            "uPointerInfo" => (.PointerInfo, VEC3)
             "uWindows[0]" if p[1] <= 16 => (.Windows, 0x8B52)
             "uWindowInfo[0]" if p[1] <= 16 => (.Info, VEC3)
             "uAlbum[0]" if p[1] <= 5 => (.Album, VEC3)
@@ -315,6 +317,7 @@ priv fn kernel(pass: otorama.config.Pass, look: otorama.config.Look, mut work: u
         match source {
             .Hit => k.inputs |= 16
             .Count | .Windows | .Info => k.inputs |= 32
+            .Pointer | .PointerInfo => k.inputs |= 64
             .Image { .. } => {
                 if image >= images { fail Error { reason:"device allows $images image units" } }
                 Gl.int_uniform(p[0], image.to_i32())
