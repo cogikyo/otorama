@@ -21,6 +21,9 @@ pub struct Buffer {
 @derive(Copy, Eq)
 pub enum Phase { Init, Step, Draw }
 
+@derive(Copy, Eq)
+pub enum Still { Clear, Keep, Rate(u64) }
+
 @derive(Eq)
 pub struct Pass {
     pub phase: Phase
@@ -46,7 +49,7 @@ pub struct Look {
     pub params: Vec<Param> = []
     pub hz: u64 = 60
     pub settle: u64 = 0
-    pub keep: bool = false
+    pub still: Still = .Clear
     pub scale: f32 = 1.0
     pub glow: f32 = 0.4
     pub textures: Vec<Texture> = []
@@ -232,10 +235,11 @@ priv fn manifest(mut w: Watch, move f: Folder, id: str) -> Look needs { Files } 
                 if n < 0.0 || n > 10.0 { fail src.error(e.key,"expected a number of seconds in 0..10") }
                 look.settle = (n.to_f64() * 1.0e9).to_u64()
             }
-            "still" => look.keep = match text(e.value) ?? "" {
-                "keep" => true
-                "clear" => false
-                _ => fail src.error(e.key,"expected keep or clear")
+            "still" => look.still = match e.value {
+                .Str { v } if v == "keep" => .Keep
+                .Str { v } if v == "clear" => .Clear
+                .Int { v } if v >= 10 && v <= 60 => .Rate(v.to_u64())
+                _ => fail src.error(e.key, "expected \"clear\", \"keep\" or an integer in 10..60")
             }
             "finish" => match text(e.value) ?? "" {
                 "light" => ()

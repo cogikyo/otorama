@@ -1,7 +1,7 @@
 # Otorama
 
 Otorama draws music behind your windows on Wayland.
-It follows the default PipeWire output, lets clicks through and stops drawing when the sound settles.
+It follows the default PipeWire output, lets clicks through and rests or slows down when the sound settles.
 
 ## Run an example
 

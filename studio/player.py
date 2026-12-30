@@ -19,6 +19,8 @@ class Player:
         self.last = start - 1
         self.loud = None
         self.rest = False
+        self.drawn = None
+        self.due = 0
         self.history_row = None
         self.passes = Passes(m, desktop, finish.target)
         self.snapshot("init", start, 0)
@@ -42,6 +44,25 @@ class Player:
                 self.passes.upload(name, array)
         self.history_row = self.audio.row
 
+    def _steps(self, now, timer, min_due=1):
+        if not self.m.lists["step"]:
+            return False
+        period = RATE // self.hz
+        due = (now - self.anchor) // period + 1 - self.next_tick
+        if due < min_due:
+            return False
+        if due > 4:
+            self.anchor = now
+            self.next_tick = 0
+            due = 1
+        for _ in range(due):
+            self.step += 1
+            self.snapshot("step", self.anchor + self.next_tick * period, 1 / self.hz)
+            with timer():
+                self.passes.run("step")
+            self.next_tick += 1
+        return True
+
     def frame(self, frame, measured):
         now = self.start + frame * RATE // self.fps
         queries = []
@@ -57,12 +78,16 @@ class Player:
         if active.size:
             self.loud = self.last + 1 + int(active[-1])
         self.last = now
-        paint = (
-            not frame
-            or active.size
-            or (self.loud is not None and now - self.loud <= self.m.settle * RATE)
+        sound = bool(active.size) or (
+            self.loud is not None and now - self.loud <= self.m.settle * RATE
         )
-        if not paint:
+        live = type(self.m.still) is int
+        stride = (
+            (self.fps * 1000 + self.m.still * 1010 - 1) // (self.m.still * 1010)
+            if live
+            else 1
+        )
+        if not sound and not live and frame:
             if self.rest:
                 return 0.0
             self.rest = True
@@ -72,29 +97,30 @@ class Player:
                 self.finish.layer.use()
                 self.finish.layer.clear()
             return self.present(measured, queries)
-        if not frame or self.rest:
+        if not sound and live and frame and frame < self.due:
+            if self._steps(now, timer, min_due=3):
+                if measured:
+                    self.ctx.finish()
+                check_context("look.toml:1")
+                return sum(q.elapsed for q in queries) / 1e6
+            return 0.0
+        woke = not frame or self.rest
+        if woke:
             self.anchor = now
             self.next_tick = 0
             self.rest = False
         if not frame and self.m.lists["init"]:
             with timer():
                 self.passes.run("init")
-        if self.m.lists["step"]:
-            period = RATE // self.hz
-            due = (now - self.anchor) // period + 1 - self.next_tick
-            if due > 4:
-                self.anchor = now
-                self.next_tick = 0
-                due = 1
-            for _ in range(due):
-                self.step += 1
-                self.snapshot(
-                    "step", self.anchor + self.next_tick * period, 1 / self.hz
-                )
-                with timer():
-                    self.passes.run("step")
-                self.next_tick += 1
-        self.snapshot("draw", now, 1 / self.fps)
+        self._steps(now, timer)
+        dt = (
+            (1 if sound or not live else stride) / self.fps
+            if woke
+            else (now - self.drawn) / RATE
+        )
+        self.drawn = now
+        self.due = frame + (1 if sound or not live else stride)
+        self.snapshot("draw", now, dt)
         with timer():
             self.finish.target.use()
             self.finish.target.clear()

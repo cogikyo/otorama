@@ -192,9 +192,16 @@ class Manifest:
         self.lines = positions(self.text)
         keys(d, FIELDS, self.loc)
         self.settle = number(d.get("settle_s"), self.loc("settle_s"), 0, 10)
-        self.still = choice(
-            d.get("still", "clear"), ("keep", "clear"), self.loc("still")
-        )
+        still = d.get("still", "clear")
+        if type(still) is int:
+            self.still = integer(still, self.loc("still"), 10, 60)
+        elif type(still) is str and still in ("keep", "clear"):
+            self.still = still
+        else:
+            fail(
+                self.loc("still"),
+                f'expected "clear", "keep" or integer 10…60, got {still!r}',
+            )
         self.hz = integer(d.get("hz", 60), self.loc("hz"))
         if self.hz not in (60, 120):
             fail(self.loc("hz"), "hz must be 60 or 120")

@@ -634,7 +634,7 @@ pub fn Watch.load(mut w: Watch, lib: Library, choice: str, selected: str) -> Sce
     }
     if scene.widget is .Some(control) {
         let i = scene.looks.find_index({ l => l.id == control.look }) ?? fail src.error("widget", "missing look")
-        if !scene.looks[i].keep { fail src.error("widget", "expected a look with still = \"keep\"") }
+        if scene.looks[i].still != .Keep { fail src.error("widget", "expected a look with still = \"keep\"") }
         if !scene.looks[i].params.any({ p => p.name == control.input && p.value is .Float(_) }) {
             fail src.error("widget.input", "expected a float parameter of ${control.look}")
         }

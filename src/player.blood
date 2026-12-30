@@ -12,7 +12,20 @@ priv struct Player {
 priv fn release_player(mut pane: Pane) needs { otorama.render.Gl } {
     if pane.player.take() is .Some(p) { otorama.render.Stage.close(move p.stage) }
     pane.playing = false
+    pane.active = false
     pane.last = 0
+}
+
+priv fn reset_sound(mut pane: Pane, clear_last: bool) {
+    if pane.player.take() is .Some(player) {
+        player.sound = otorama.spectrum.Sound.new()
+        player.anchor = 0
+        player.tick = 0
+        pane.player = .Some(move player)
+    }
+    pane.playing = false
+    pane.active = false
+    if clear_last { pane.last = 0 }
 }
 
 priv struct Replacement {
@@ -94,7 +107,7 @@ priv fn replacements(mut h: Host, scene: otorama.config.Scene, candidate: otoram
             for pane in h.panes {
                 if pane.target != out[slot].target || pane.target.widget { continue }
                 let old = h.scene.looks[pane.index]
-                if old.id != look.id && pane.player is .Some(p) && (pane.playing || old.keep || p.stage.fading()) {
+                if old.id != look.id && pane.player is .Some(p) && (pane.playing || old.still != .Clear || p.stage.fading()) {
                     stage.snapshot(p.stage, h.renderer.live.plans[pane.index])?
                 }
             }
@@ -130,18 +143,24 @@ priv fn deadline(pane: Pane, plan: otorama.render.Plan, hz: u64, lead: u64) -> u
     pane.due
 }
 
-priv fn pace(mut pane: Pane, scene: otorama.config.Scene, now: u64) {
+priv fn interval(pane: Pane, scene: otorama.config.Scene, still: otorama.config.Still, active: bool) -> u64 {
     let cap = scene.max_fps
-    let target: f32 = 1.0
     if pane.occupied && scene.calm is .Some(calm) {
         cap = .Some(std.num.min(cap ?? calm.max_fps, calm.max_fps))
-        target = calm.opacity
     }
-    pane.interval = if cap is .Some(fps) {
+    if !active && still is .Rate(fps) {
+        cap = .Some(std.num.min(cap ?? fps, fps))
+    }
+    if cap is .Some(fps) {
         let rate = if pane.mode.refresh == 0 { 60_000 } else { pane.mode.refresh.to_u64() }
         let limit = fps * 1010
         pane.period * ((rate + limit - 1) / limit)
     } else { pane.period }
+}
+
+priv fn pace(mut pane: Pane, scene: otorama.config.Scene, still: otorama.config.Still, active: bool, now: u64) {
+    pane.interval = interval(pane, scene, still, active)
+    let target: f32 = if pane.occupied && scene.calm is .Some(calm) { calm.opacity } else { 1.0 }
     let delta = if pane.picture == 0 { 1.0 } else { seconds(now.saturating_sub(pane.picture)) }
     pane.level = std.f32.clamp(target, pane.level - delta, pane.level + delta)
     pane.picture = now
@@ -156,22 +175,25 @@ priv fn play(
     let index = pane.index
     let look = scene.looks[index]
     let plan = r.live.plans[index]
+    let drawing = active || look.still is .Rate(_)
     if pane.player.is_none() {
         let place = pane.layer.placement
         let stage = otorama.render.create(look, plan.inputs, place.buffer_width, place.buffer_height)?
         pane.player = .Some(Player { stage: move stage })
     }
     let fading = pane.player is .Some(p) && p.stage.fading()
-    if !active && !fading {
+    if !drawing && !fading {
         pane.due = next.saturating_add(lead)
-        let clear = !look.keep && (pane.dirty || pane.playing)
+        let clear = look.still == .Clear && (pane.dirty || pane.playing)
         pane.playing = false
+        pane.active = false
         if clear { r.present(surface, true)? }
-        if !pane.dirty || !look.keep { pane.dirty = false; return pane.due }
+        if !pane.dirty || look.still == .Clear { pane.dirty = false; return pane.due }
     }
+    let previous = pane.interval
     let between = pane.due > now && !pane.dirty && (pane.playing || fading)
     if between {
-        if !active { return pane.due }
+        if !drawing { return pane.due }
         let wake = deadline(pane, plan, look.hz, lead)
         if wake > now { return wake }
     }
@@ -189,24 +211,24 @@ priv fn play(
         pane.player = .Some(move player)
         return deadline(pane, plan, look.hz, lead)
     }
-    let previous = pane.interval
-    pace(mut pane, scene, now)
+    pace(mut pane, scene, look.still, active, now)
     player.stage.fade(now)
-    if !active && (!look.keep || !pane.dirty) {
-        player.stage.still(plan, look.keep, pane.level)
+    if !drawing && (look.still == .Clear || !pane.dirty) {
+        player.stage.still(plan, look.still != .Clear, pane.level)
     } else {
         let interval = if pane.playing { previous } else { pane.interval }
-        draw(mut player, r, index, look, glide, analysis, engine, now, lead, windows, active, pane.playing, interval, pane.last)
+        draw(mut player, r, index, look, glide, analysis, engine, now, lead, windows, drawing, pane.playing, interval, pane.last)
         player.stage.finish(plan, look.glow, pane.level)
     }
-    if active || player.stage.fading() {
+    if drawing || player.stage.fading() {
         request_frame(mut pane.layer, display)?
         let base = if pane.playing { std.num.clamp(pane.due, now.saturating_sub(pane.period / 2), now) } else { now }
         pane.due = base + pane.interval
     } else { pane.due = next.saturating_add(lead) }
     r.present(surface, false)?
     pane.dirty = false
-    pane.playing = active
+    pane.playing = drawing
+    pane.active = active
     pane.last = cutoff
     pane.player = .Some(move player)
     pane.due

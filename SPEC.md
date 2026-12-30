@@ -35,7 +35,8 @@ Follow each screen's refresh rate unless the scene sets [a frame limit](README.m
 Space pictures by whole refreshes without changing speaker time or the fixed step rate.
 Run at most four fixed steps per batch, including batches between pictures.
 If more are due, discard the backlog and run one step at the current speaker time.
-After `settle_s`, clear once or keep the last picture, then stop drawing and polling windows.
+After `settle_s`, clear once or keep the last picture and stop drawing and polling windows, or keep drawing at a numeric `still` rate (10–60 fps).
+A numeric `still` look runs continuously in silence, polls Hyprland at rest only for its own window inputs or `[calm]`, keeps its state across audio route or delay changes, and pauses on its pending frame callback when a screen sleeps.
 Wake for sound, edits, commands or display changes.
 
 With [song palettes](README.md#choose-colors-by-song), wait for the opening or ongoing audio matcher to confirm a saved map, even mid-song without a drop.

@@ -39,20 +39,20 @@ void main() {
 The file is TOML 1.0. Unknown keys, conflicting keys and wrong types are errors.
 Only `settle_s` is required.
 
-| Key        | Value               | Default                | Meaning                                  |
-| ---------- | ------------------- | ---------------------- | ---------------------------------------- |
-| `settle_s` | 0–10                | required               | Seconds to keep drawing after sound ends |
-| `still`    | `"clear"`, `"keep"` | `"clear"`              | Clear or hold the last frame at rest     |
-| `hz`       | 60 or 120           | 60                     | Fixed rate of the `step` list            |
-| `scale`    | above 0, up to 1    | 1                      | Stage size as a share of the output      |
-| `finish`   | `"light"`, `"srgb"` | `"light"`              | How the stage becomes the final picture  |
-| `glow`     | 0–4                 | 0.4                    | Bloom gain, for `finish = "light"` only  |
-| `params`   | table               | empty                  | Your own settings                        |
-| `buffers`  | table               | empty                  | Storage that lasts between frames        |
-| `textures` | table               | empty                  | Images you load or draw into             |
-| `init`     | array of passes     | `[]`                   | Runs once on reset                       |
-| `step`     | array of passes     | `[]`                   | Runs at `hz`                             |
-| `draw`     | array of passes     | `[{frag="main.frag"}]` | Runs once per frame                      |
+| Key        | Value                      | Default                | Meaning                                  |
+| ---------- | -------------------------- | ---------------------- | ---------------------------------------- |
+| `settle_s` | 0–10                       | required               | Seconds to keep drawing after sound ends |
+| `still`    | `"clear"`, `"keep"`, 10–60 | `"clear"`              | Clear, hold or keep drawing at this fps  |
+| `hz`       | 60 or 120                  | 60                     | Fixed rate of the `step` list            |
+| `scale`    | above 0, up to 1           | 1                      | Stage size as a share of the output      |
+| `finish`   | `"light"`, `"srgb"`        | `"light"`              | How the stage becomes the final picture  |
+| `glow`     | 0–4                        | 0.4                    | Bloom gain, for `finish = "light"` only  |
+| `params`   | table                      | empty                  | Your own settings                        |
+| `buffers`  | table                      | empty                  | Storage that lasts between frames        |
+| `textures` | table                      | empty                  | Images you load or draw into             |
+| `init`     | array of passes            | `[]`                   | Runs once on reset                       |
+| `step`     | array of passes            | `[]`                   | Runs at `hz`                             |
+| `draw`     | array of passes            | `[{frag="main.frag"}]` | Runs once per frame                      |
 
 - **Numbers** may be integers or floats, and must be finite as f32.
   - Byte counts, dimensions, `groups`, `vertices` and `instances` must be positive integers.
@@ -349,15 +349,18 @@ The desktop result is `color + (1-shade)*wall` in sRGB. It relies on Hyprland SD
 
 ## Rest
 
-Otorama paints while either channel has new samples above 7e−5, then for `settle_s` more seconds.
-After that it keeps the last frame or clears once, and stops all steps, frames and window checks.
-In silence, `"keep"` starts with one frame and holds it, including the window positions.
-`"clear"` starts transparent.
+Otorama paints at full rate while either channel has new samples above 7e−5, then for `settle_s` more seconds.
+After that, `"keep"` holds the last frame, `"clear"` clears once, and both stop all steps, frames and window checks.
+In silence, `"keep"` starts with one frame and holds it, including the window positions, and `"clear"` starts transparent.
 
-Sound wakes it with fresh windows, aged audio and one new step.
-The look keeps its stored state, and the time spent resting is not replayed.
+An integer `still` from 10 to 60 keeps the look stepping and drawing in silence at up to that many frames per second, including before any sound has played.
+A look that runs for days should add up `uDt` in a buffer and wrap it, because `uTime` loses precision.
+The lowest applicable cap among `still`, `max_fps` and `[calm]` wins.
+Time and look state run on without a jump when sound starts or stops.
+At rest, Otorama polls windows only if the look reads windows or the scene enables `[calm]`, and pauses when the screen sleeps.
 
-An edit made at rest may repaint once. If it keeps the look's state, that repaint skips `step`.
+Sound wakes a `"clear"` or `"keep"` look with fresh windows, aged audio and one new step, keeping its stored state without replaying the time spent resting.
+An edit made at rest on `"clear"` or `"keep"` may repaint once; if it keeps the look's state, that repaint skips `step`.
 
 ## Files, errors and live edits
 
@@ -449,7 +452,7 @@ On the first picture or wake, the interval starts now.
 `init` runs once on reset.
 `step` then runs at the first paint and every `1/hz` through the current S, and `draw` runs once per ready frame.
 Empty step lists are skipped.
-When `n > 1` and playback is active, Otorama also wakes for the third pending tick if it falls before the next picture and the callback has arrived.
+When `n > 1` and the look is drawing continuously, Otorama also wakes for the third pending tick if it falls before the next picture and the callback has arrived.
 It runs the due ticks without painting or requesting another callback.
 In either kind of batch, if more than four ticks are due, Otorama discards the backlog and starts one tick at the current S.
 
@@ -549,9 +552,11 @@ The studio ignores `[calm]`.
 
 ### Rest
 
-Painting continues for `settle_s` after the last speaker timestamp above the threshold.
+Full-rate painting continues for `settle_s` after the last speaker timestamp above the threshold.
 The host never reads GPU state back to decide whether a look is alive.
-At rest it stops ticks, paints, callbacks, commits and window polling.
+With `"clear"` or `"keep"`, rest stops ticks, paints, callbacks, commits and window polling.
+With an integer `still`, rest caps the picture interval with the same whole-refresh spacing as `max_fps`, keeps fixed steps running, and lifts the cap on the next refresh when sound arrives.
+It polls Hyprland at rest only for its own window inputs or `[calm]`, keeps its buffers across audio route or delay changes, and leaves the frame callback pending while a screen sleeps so the compositor pauses and resumes it without polling.
 
 ### Loading
 

@@ -331,8 +331,8 @@ With optional [song palettes](../README.md#choose-colors-by-song), the gradient 
 
 ## 7. Come to rest
 
-When the music stops, Otorama keeps drawing for `settle_s` seconds and then stops completely.
-A resting look uses no GPU time, so you choose what stays on screen.
+When the music stops, Otorama keeps drawing at full rate for `settle_s` seconds and then rests.
+With `"clear"` or `"keep"`, a resting look stops drawing and uses no GPU time, so you choose what stays on screen.
 
 **`look.toml`**
 
@@ -354,6 +354,7 @@ Stop the preview with Ctrl+C and restart it with `--tail 5` for five seconds of 
 **You'll see** the trails sink back until one quiet thread of color rests along each side.
 
 `still = "keep"` holds the last frame. The default, `"clear"`, removes it, so fade to nothing first.
+To keep a wallpaper moving in silence, set `still` to a whole number from 10 to 60 for the resting frame rate.
 Make `settle_s` long enough for your slowest motion to finish, up to 10 seconds.
 Here the trail shrinks to `exp(-2. * 4.)`, about 0.03% of its height, so nothing freezes halfway.
 A kept frame doesn't follow windows until the music starts again.

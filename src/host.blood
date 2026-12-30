@@ -46,6 +46,7 @@ priv struct Pane {
     surface: Option<otorama.render.Surface> = .None
     player: Option<Player> = .None
     playing: bool = false
+    active: bool = false
     mode: Mode = Mode {}
     period: u64
     interval: u64 = 0
@@ -184,13 +185,27 @@ priv fn paint(mut h: Host, samples: bool) -> (u64, bool) needs { Wl, std.Unsafe,
             if last != 0 && last + std.num.max(look.settle, pane.interval) > cutoff {
                 waiting = waiting || pending
             } else if overdue {
-                pane.dirty = pane.dirty || (pane.playing && !look.keep)
+                pane.dirty = pane.dirty || (pane.playing && look.still == .Clear)
                 pane.playing = false
+                pane.active = false
                 pane.last = std.num.max(pane.last, last)
             }
         }
         if pane.layer.callback != 0 { continue }
         let .Some(surface) = pane.surface else { continue }
+        let activity: (u64, u64) = if pane.target.widget { (0, std.u64.MAX) } else { h.analysis.activity(cutoff) }
+        let (last, due) = activity
+        let asleep = !h.desk.asleep.is_empty() && h.desk.stamp != 0 && now.saturating_sub(h.desk.stamp) <= 250000000 &&
+            h.display.screens.any({ screen => screen.id == pane.target.output && h.desk.asleep.contains(screen.name) })
+        let settle = if asleep { std.num.max(look.settle, otorama.spectrum.GAP_NS) } else { look.settle }
+        let active = last != 0 && (last > pane.last || last + settle > cutoff)
+        if active && !pane.active && pane.playing && pane.due > now {
+            let fast = interval(pane, h.scene, look.still, true)
+            if fast < pane.interval {
+                pane.due = pane.due.saturating_sub(pane.interval - fast)
+                pane.interval = fast
+            }
+        }
         if !samples && !pane.dirty && pane.due > now {
             let wake = deadline(pane, h.renderer.live.plans[pane.index], look.hz, wait)
             if wake > now {
@@ -198,13 +213,8 @@ priv fn paint(mut h: Host, samples: bool) -> (u64, bool) needs { Wl, std.Unsafe,
                 continue
             }
         }
-        let activity: (u64, u64) = if pane.target.widget { (0, std.u64.MAX) } else { h.analysis.activity(cutoff) }
-        let (last, due) = activity
-        let asleep = !h.desk.asleep.is_empty() && h.desk.stamp != 0 && now.saturating_sub(h.desk.stamp) <= 250000000 &&
-            h.display.screens.any({ screen => screen.id == pane.target.output && h.desk.asleep.contains(screen.name) })
-        let settle = if asleep { std.num.max(look.settle, otorama.spectrum.GAP_NS) } else { look.settle }
-        let active = last != 0 && (last > pane.last || last + settle > cutoff)
-        if !pane.target.widget && (!pane.playing || pane.dirty) && (active || (pane.dirty && look.keep)) &&
+        let drawing = active || look.still is .Rate(_)
+        if !pane.target.widget && (!pane.playing || pane.dirty) && (drawing || (pane.dirty && look.still == .Keep)) &&
             (h.scene.calm.is_some() || h.renderer.live.plans[pane.index].inputs & 32 != 0) &&
             pending_windows(h.desk, now) is .Some(deadline) {
             waiting = true
@@ -214,8 +224,9 @@ priv fn paint(mut h: Host, samples: bool) -> (u64, bool) needs { Wl, std.Unsafe,
         }
         if active && asleep {
             waiting = true
-            pane.dirty = pane.dirty || (pane.playing && !look.keep)
+            pane.dirty = pane.dirty || (pane.playing && look.still == .Clear)
             pane.playing = false
+            pane.active = false
             pane.last = cutoff
             pane.due = 0
             continue
@@ -234,7 +245,11 @@ priv fn reset(mut h: Host) needs { otorama.render.Gl } {
     h.engine.reset()
     h.analysis = otorama.spectrum.Analysis.new()
     for pane in mut h.panes {
-        if pane.player is .Some(player) && player.start != 0 { release_player(mut pane) }
+        if h.scene.looks[pane.index].still is .Rate(_) {
+            reset_sound(mut pane, true)
+        } else if pane.player is .Some(player) && player.start != 0 {
+            release_player(mut pane)
+        }
         pane.dirty = true
     }
 }
@@ -326,7 +341,11 @@ priv fn retime(mut h: Host) needs { otorama.render.Gl } {
     if h.delay == target { return }
     h.delay = target
     for pane in mut h.panes {
-        release_player(mut pane)
+        if h.scene.looks[pane.index].still is .Rate(_) {
+            reset_sound(mut pane, false)
+        } else {
+            release_player(mut pane)
+        }
         pane.dirty = true
     }
 }
@@ -528,16 +547,19 @@ priv fn drive(mut h: Host, work: Work) -> Option<Switch> needs { Platform } fail
             }
             let next = std.u64.MAX
             let moving = false
+            let calm = h.scene.calm.is_some()
             if h.hidden || h.panes.is_empty() {
                 if h.monitor.is_some() { stop_capture(mut h)? }
             } else {
                 let samples = !h.silent && capture(mut h, audio, now)?
                 let (due, waiting) = paint(mut h, samples)?
                 next = if h.silent { due } else { std.num.min(due, h.retry) }
-                moving = waiting || h.panes.any({ p => p.playing })
+                moving = waiting || h.panes.any({ p =>
+                    p.active || (p.playing && (calm || h.renderer.live.plans[p.index].inputs & 32 != 0))
+                })
             }
             next = std.num.min(next, route(mut h, std.sys.Clock.now())?)
-            next = std.num.min(next, watch_windows(mut h.desk, mut h.poll, now, moving, h.scene.calm.is_some() || h.inputs & 32 != 0)?)
+            next = std.num.min(next, watch_windows(mut h.desk, mut h.poll, now, moving, calm || h.inputs & 32 != 0)?)
             if now >= h.first_frame {
                 h.first_frame = std.u64.MAX
                 warn_startup(h, work)
