@@ -442,7 +442,7 @@ priv fn calm(src: Source, value: toml.Value) -> Calm fails { Error } {
     }
 }
 
-priv fn Watch.palette(mut w: Watch, src: Source, key: str, name: str, mut colors: Map<str, Value>) -> Source needs { std.sys.Fs } fails { Error } {
+priv fn Watch.palette(mut w: Watch, src: Source, key: str, name: str, mut colors: Map<str, Value>) -> Source needs { std.os.Libc, std.sys.Fs } fails { Error } {
     let file = std.path.join(std.path.parent(src.path) ?? "", name)
     let bytes = read_file(mut w, file, .Palette) catch { Error { message } => fail src.error(key, message) }
     let (palette, origin) = document(file, bytes)?
@@ -450,7 +450,7 @@ priv fn Watch.palette(mut w: Watch, src: Source, key: str, name: str, mut colors
     origin
 }
 
-priv fn Watch.palettes(mut w: Watch, src: Source, value: toml.Value) -> [[f32; 15]; 2] needs { std.sys.Fs } fails { Error } {
+priv fn Watch.palettes(mut w: Watch, src: Source, value: toml.Value) -> [[f32; 15]; 2] needs { std.os.Libc, std.sys.Fs } fails { Error } {
     let invalid = src.error("songs.palettes", "expected two relative paths, calm then loud")
     let .Array { items } = value else { fail invalid }
     if items.len() != 2 { fail invalid }
@@ -473,7 +473,7 @@ priv fn Watch.palettes(mut w: Watch, src: Source, value: toml.Value) -> [[f32; 1
     pair
 }
 
-priv fn Scene.songs(mut s: Scene, mut w: Watch, src: Source, value: toml.Value) needs { std.sys.Fs } fails { Error } {
+priv fn Scene.songs(mut s: Scene, mut w: Watch, src: Source, value: toml.Value) needs { std.os.Libc, std.sys.Fs } fails { Error } {
     let .Table { entries } = value else { fail src.error("songs", "expected a table with player") }
     for e in entries {
         if e.key == "player" { continue }
@@ -504,7 +504,7 @@ priv fn Scene.songs(mut s: Scene, mut w: Watch, src: Source, value: toml.Value) 
     s.player = name
 }
 
-priv fn Watch.locate(mut w: Watch, lib: Library, id: str) -> str needs { std.sys.Fs } fails { Error } {
+priv fn Watch.locate(mut w: Watch, lib: Library, id: str) -> str needs { std.os.Libc, std.sys.Fs } fails { Error } {
     for base in lib.roots() {
         let root = std.path.join(base, id)
         if w.exists("$root/look.toml")? { return root }

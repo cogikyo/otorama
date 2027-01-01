@@ -519,7 +519,7 @@ priv fn prepare(mut watch: otorama.config.Watch, library: otorama.config.Library
     (move scene, move candidate)
 }
 
-priv fn stale(mut h: Host, mut watch: otorama.config.Watch, automatic: bool) -> bool needs { std.sys.Clock, std.sys.Fs } {
+priv fn stale(mut h: Host, mut watch: otorama.config.Watch, automatic: bool) -> bool needs { std.sys.Clock, std.sys.Fs, std.os.Libc } {
     let now = std.sys.Clock.now()
     h.watch.drain(now)
     watch.drain(now)

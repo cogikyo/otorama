@@ -22,12 +22,12 @@ pub linear struct Watch {
     priv edit: Option<Edit> = .None
 }
 
-pub fn Watch.open() -> Watch needs { std.sys.Fs } fails { Error } {
+pub fn Watch.open() -> Watch needs { std.os.Libc, std.sys.Fs } fails { Error } {
     let handles = std.sys.pal_watch_linux_open() catch { e => fail Error { message: "cannot watch scene files: $e" } }
     Watch { handles, files: [] }
 }
 
-pub fn Watch.close(move w: Watch) needs { std.sys.Fs } {
+pub fn Watch.close(move w: Watch) needs { std.os.Libc, std.sys.Fs } {
     let Watch { handles: h, .. } = move w
     std.sys.pal_watch_linux_close(h.ifd, h.ep)
 }
@@ -62,7 +62,7 @@ priv fn Watch.changed(w: Watch, events: [u8]) -> Option<Input> {
     input
 }
 
-pub fn Watch.drain(mut w: Watch, now_ns: u64) needs { std.sys.Fs } {
+pub fn Watch.drain(mut w: Watch, now_ns: u64) needs { std.os.Libc, std.sys.Fs } {
     let buf: [u8; 8192] = [0; 8192]
     for _ in 0..4 {
         let n = std.sys.pal_watch_linux_read(w.fd(), mut buf)
@@ -74,11 +74,11 @@ pub fn Watch.drain(mut w: Watch, now_ns: u64) needs { std.sys.Fs } {
     }
 }
 
-pub fn Watch.add(mut w: Watch, dir: str, name: str) needs { std.sys.Fs } fails { Error } {
+pub fn Watch.add(mut w: Watch, dir: str, name: str) needs { std.os.Libc, std.sys.Fs } fails { Error } {
     w.register(dir, name, .Other)?
 }
 
-priv fn Watch.register(mut w: Watch, dir: str, name: str, input: Input) needs { std.sys.Fs } fails { Error } {
+priv fn Watch.register(mut w: Watch, dir: str, name: str, input: Input) needs { std.os.Libc, std.sys.Fs } fails { Error } {
     let mask = if name.is_empty() { SELF } else { SELF | CHILDREN }
     let wd = std.sys.pal_watch_linux_add_watch(w.fd(), dir, mask | ONLY_DIR | MASK_ADD)
     if wd < 0 { fail Error { message: "$dir:1: cannot watch directory; check permissions and inotify limits" } }
@@ -91,7 +91,7 @@ priv fn Watch.register(mut w: Watch, dir: str, name: str, input: Input) needs { 
     w.files.push(Interest { wd, name: name.clone(), input })
 }
 
-priv fn Watch.track(mut w: Watch, path: str, input: Input) needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+priv fn Watch.track(mut w: Watch, path: str, input: Input) needs { std.os.Libc, std.sys.Fs } fails { Error, std.sys.IoError } {
     let dir = if path.starts_with("/") { "/" } else { "." }
     let todo = path.split("/")
     todo.reverse()
@@ -131,7 +131,7 @@ priv fn Watch.track(mut w: Watch, path: str, input: Input) needs { std.sys.Fs } 
     }
 }
 
-priv fn read_file(mut w: Watch, path: str, input: Input) -> std.bytes.Bytes needs { std.sys.Fs } fails { Error } {
+priv fn read_file(mut w: Watch, path: str, input: Input) -> std.bytes.Bytes needs { std.os.Libc, std.sys.Fs } fails { Error } {
     try {
         w.track(path, input)?
         std.sys.Fs.read_regular_bounded(path, MAX_FILE)?
@@ -149,7 +149,7 @@ priv fn shader_error(path: str, bytes: [u8], at: u64) -> Error {
     Error { message: "$path:$line: expected UTF-8 shader text without NUL" }
 }
 
-pub fn Watch.exists(mut w: Watch, path: str) -> bool needs { std.sys.Fs } fails { Error } {
+pub fn Watch.exists(mut w: Watch, path: str) -> bool needs { std.os.Libc, std.sys.Fs } fails { Error } {
     w.track(path, .Other) catch {
         std.sys.IoError { kind: .NotFound, .. } => return false
         std.sys.IoError { kind, .. } => fail Error { message: "$path: $kind" }
@@ -158,7 +158,7 @@ pub fn Watch.exists(mut w: Watch, path: str) -> bool needs { std.sys.Fs } fails 
     true
 }
 
-pub fn Watch.header(mut w: Watch, path: str) -> str needs { std.sys.Fs } fails { Error } {
+pub fn Watch.header(mut w: Watch, path: str) -> str needs { std.os.Libc, std.sys.Fs } fails { Error } {
     let data = read_file(mut w, path, .Other)?
     let code = data.to_str() catch { std.Malformed { at } => fail shader_error(path, data, at) }
     if code.contains("\0") { fail shader_error(path, data, code.find("\0") ?? 0) }

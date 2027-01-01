@@ -9,7 +9,7 @@ arch=('x86_64')
 url='https://github.com/cogikyo/otorama'
 license=('Unlicense')
 depends=('glibc' 'libatomic' 'libglvnd' 'libpipewire' 'libpng' 'systemd-libs' 'wayland')
-makedepends=('blood-lang-bin=0.0.26' 'clang>=16' 'git')
+makedepends=('blood-lang-bin=0.0.30' 'clang>=16' 'git')
 
 prepare() {
 	set -o pipefail
