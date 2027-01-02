@@ -43,6 +43,7 @@ priv struct Pane {
     index: u64
     layer: Layer
     rebase: Option<Refresh> = .None
+    refresh: bool = false
     surface: Option<otorama.render.Surface> = .None
     player: Option<Player> = .None
     playing: bool = false
@@ -73,10 +74,11 @@ priv struct Host {
     silent: bool
     wallpaper: bool
     unmap: Option<Fence> = .None
-    handoff: Option<Fence> = .None
-    routing: Vec<u64> = []
-    route_by: u64 = std.u64.MAX
-    routed: Option<Fence> = .None
+    handoffs: Vec<Handoff> = []
+    handoff_seq: u64 = 0
+    handoff_done: u64 = 0
+    routing: Vec<RouteWait> = []
+    routed: Option<RouteSync> = .None
     panes: Vec<Pane> = []
     missing: Vec<str> = []
     engine: otorama.spectrum.Engine
@@ -126,7 +128,10 @@ priv fn reconcile(mut h: Host, switch: Option<Switch>) needs { Wl, otorama.rende
     defer clear(h.renderer, move old)
     let had_detail = h.inputs & 16 != 0
     h.inputs = 0
-    if h.hidden { return }
+    if h.hidden {
+        clear_intents(h.display)
+        return
+    }
     for v in views(h.scene, h.display.screens) {
         let screen = h.display.screens[v.screen]
         let index = v.index
@@ -160,6 +165,7 @@ priv fn reconcile(mut h: Host, switch: Option<Switch>) needs { Wl, otorama.rende
         if switch.is_none() || (!v.target.widget && !h.scene.named(screen.name)) { pane.dirty = true }
         h.panes.push(move pane)
     }
+    if old.any({ p => p.target.widget && p.layer.interactive }) { clear_intents(h.display) }
     if !had_detail && h.inputs & 16 != 0 { h.engine.prime(h.analysis, h.delay) }
 }
 
@@ -386,6 +392,8 @@ priv fn command(mut h: Host, move request: otorama.control.Request, busy: bool) 
             }
             h.hidden = true
             clear(h.renderer, std.mem.take(mut h.panes))
+            clear_intents(h.display)
+            if was_interactive { arm_handoff(mut h)? }
             if busy { h.reload = true }
             if h.pending.take() is .Some(pending) { h.server.reply(pending.id, "cancelled by hide") }
             let fence = h.unmap.take() ?? sync(h.display)?
@@ -413,6 +421,8 @@ priv fn command(mut h: Host, move request: otorama.control.Request, busy: bool) 
                 h.retry = 0
                 reconcile(mut h, .None) catch {
                     e => {
+                        h.hidden = true
+                        clear(h.renderer, std.mem.take(mut h.panes))
                         h.server.reply(id, e.reason)
                         fail e
                     }
@@ -447,13 +457,9 @@ priv fn command(mut h: Host, move request: otorama.control.Request, busy: bool) 
                 return
             }
             if !h.server.subscribe(id, move name) { return }
-            if interactive(h) {
-                for pane in mut h.panes {
-                    if pane.target.widget && pane.layer.interactive { set_input(h.display, mut pane.layer, false)? }
-                }
-                if h.handoff.take() is .Some(old) { close_fence(move old) }
-                h.handoff = .Some(sync(h.display)?)
-            }
+            arm_handoff(mut h)?
+            h.routing.push(RouteWait { id, applied: false, handoff: h.handoff_seq, until: std.sys.Clock.now() + 350_000_000 })
+            return
         }
         .Set(settings) => {
             if busy || h.reload || h.watch.deadline().is_some() {
@@ -469,11 +475,12 @@ priv fn command(mut h: Host, move request: otorama.control.Request, busy: bool) 
             for pane in mut h.panes {
                 if dirty.contains(pane.index) { pane.dirty = true }
             }
+            if was_interactive && !interactive(h) { arm_handoff(mut h)? }
         }
     }
     if interactive(h) != was_interactive || (show && was_interactive) {
-        if h.routing.is_empty() { h.route_by = std.sys.Clock.now() + 350_000_000 }
-        h.routing.push(id)
+        h.server.mark_applied(id)
+        h.routing.push(RouteWait { id, applied: true, handoff: 0, until: std.sys.Clock.now() + 350_000_000 })
     } else { h.server.reply(id, "") }
 }
 
@@ -488,7 +495,7 @@ priv fn suggest(mut h: Host, now: u64) -> Option<Switch> {
     if last <= pick.start || h.watch.deadline().is_some() { return .None }
     let previous = h.boundary
     h.boundary = pick.start
-    if h.pending.is_some() || h.server.deadline().is_some() ||
+    if h.pending.is_some() || h.server.busy() ||
         !h.failed.is_empty() || !h.disabled.is_empty() { return .None }
     let .Some(look) = h.scene.pick(pick.score) else { return .None }
     if !h.display.screens.any({ screen => !h.scene.named(screen.name) }) { return .None }
@@ -498,7 +505,7 @@ priv fn suggest(mut h: Host, now: u64) -> Option<Switch> {
 priv fn current(mut h: Host, switch: Option<Switch>) -> bool needs { std.sys.Clock, std.sys.Fs, std.os.Libc, otorama.songs.Link } {
     if h.reload { return false }
     let .Some(pick) = switch else { return true }
-    if h.hidden || h.boundary != pick.start || h.pending.is_some() || h.server.deadline().is_some() { return false }
+    if h.hidden || h.boundary != pick.start || h.pending.is_some() || h.server.busy() { return false }
     h.watch.drain(std.sys.Clock.now())
     if h.watch.deadline().is_some() { return false }
     let ready = otorama.songs.Selection {}
@@ -533,6 +540,30 @@ priv fn confirm(mut server: otorama.control.Server, mut pending: Option<Fence>) 
     }
 }
 
+priv fn confirm_routed(mut h: Host) needs { Wl, std.Unsafe, otorama.control.Unix } fails { DisplayError } {
+    if h.routed is .Some(rs) && rs.fence.events.read().ready && h.routed.take() is .Some(done) {
+        close_fence(move done.fence)
+        for w in done.waits { reply_watch(mut h, w.id, "")? }
+    }
+}
+
+priv fn confirm_handoff(mut h: Host) needs { Wl, std.Unsafe } {
+    let advanced = false
+    while !h.handoffs.is_empty() && h.handoffs[0].fence.events.read().ready {
+        let .Some(done) = h.handoffs.try_remove(0) else { break }
+        h.handoff_done = done.seq
+        close_fence(move done.fence)
+        advanced = true
+    }
+    if advanced {
+        for w in h.routing {
+            if w.handoff != 0 && w.handoff <= h.handoff_done {
+                h.server.mark_applied(w.id)
+            }
+        }
+    }
+}
+
 priv fn drive(mut h: Host, work: Work) -> Option<Switch> needs { Platform } fails { DisplayError } {
     let busy = work != .Idle
     let switching = work == .Opening || work == .Switch
@@ -541,12 +572,12 @@ priv fn drive(mut h: Host, work: Work) -> Option<Switch> needs { Platform } fail
         loop {
             if Wl.pending(h.display.handle) < 0 { fail DisplayError { reason: "Wayland dispatch failed" } }
             confirm(mut h.server, mut h.unmap)
-            confirm(mut h.server, mut h.routed)
+            confirm_routed(mut h)?
             if h.display.globals.read().input is .Some(ptr) {
-                if h.handoff.is_some() { ptr.write(Seat { count: 0, ..ptr.read() }) }
-                else { deliver(mut h, ptr) }
+                if !h.handoffs.is_empty() { ptr.write(Seat { count: 0, ..ptr.read() }) }
+                else { deliver(mut h, ptr)? }
             }
-            confirm(mut h.server, mut h.handoff)
+            confirm_handoff(mut h)
             let now = std.sys.Clock.now()
             let control = (h.server.deadline() ?? std.u64.MAX) <= now
             let audio = false
@@ -559,7 +590,10 @@ priv fn drive(mut h: Host, work: Work) -> Option<Switch> needs { Platform } fail
             }
             h.events.clear()
             if control {
-                if h.server.next(now)? is .Some(request) { command(mut h, move request, busy && !switching)? }
+                let was_listening = h.server.has_listener()
+                let request = h.server.next(now)?
+                if was_listening && !h.server.has_listener() { arm_handoff(mut h)? }
+                if move request is .Some(req) { command(mut h, move req, busy && !switching)? }
             }
             if outputs(mut h.display)? {
                 if work == .Upload { h.reload = true }
@@ -740,11 +774,16 @@ priv fn reload(mut h: Host, switch: Option<Switch>) needs { Platform, std.tasks.
             if scene.target != h.scene.target { stop_capture(mut h)? }
             let switched = scene.player != h.scene.player
             h.glide.load(scene, h.scene)
-            if scene.widget != h.scene.widget { h.server.unsubscribe() }
+            let was_interactive = interactive(h)
+            let widget_changed = scene.widget != h.scene.widget
+            if widget_changed { h.server.unsubscribe() }
             h.scene = move scene
             if switched { listen(mut h) }
             retime(mut h)
             reconcile(mut h, switch)?
+            if widget_changed || (was_interactive && !interactive(h)) {
+                arm_handoff(mut h)?
+            }
             for pane in mut h.panes {
                 for ready in mut stages {
                     if pane.target == ready.target { install(mut pane, mut ready) }
@@ -781,8 +820,8 @@ priv fn shutdown(move h: Host) needs { Platform } fails { std.sys.IoError } {
     }
     if move h.monitor is .Some(m) { otorama.capture.Monitor.close(move m) }
     if move h.unmap is .Some(f) { close_fence(move f) }
-    if move h.handoff is .Some(f) { close_fence(move f) }
-    if move h.routed is .Some(f) { close_fence(move f) }
+    for hf in move h.handoffs { close_fence(move hf.fence) }
+    if move h.routed is .Some(rs) { close_fence(move rs.fence) }
     clear(h.renderer, move h.panes)
     otorama.render.Renderer.close(move h.renderer)
     disconnect(move h.display)
@@ -810,6 +849,7 @@ priv fn run(library: otorama.config.Library, hidden: bool, silent: bool, wallpap
                 reconcile(mut h, .None)?
             }
             DisplayError { reason, look, lost: true } if !look.is_empty() && h.disabled.is_empty() => {
+                let was_interactive = interactive(h)
                 h.disabled = look
                 reply(mut h, "${h.disabled}: $reason; disabled after context loss, rebuilding once")
                 clear(h.renderer, std.mem.take(mut h.panes))
@@ -818,6 +858,7 @@ priv fn run(library: otorama.config.Library, hidden: bool, silent: bool, wallpap
                 let next = h.renderer.job().prepare(mut h.scene)?
                 h.renderer.commit(move next)
                 reconcile(mut h, .None)?
+                if was_interactive && !interactive(h) { arm_handoff(mut h)? }
             }
             _ => ?
         }

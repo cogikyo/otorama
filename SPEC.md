@@ -85,6 +85,11 @@ Confirm with a Wayland sync callback after destruction, independently of shader 
 While hidden, hotplug, edits and pending switches must not remap anything.
 Hide succeeds on verified absence; an unresponsive host must fail within 500 ms.
 
+An explicit server error from `ctl set` or `ctl show` means the change did not apply; a `ctl hide` error leaves unmap unconfirmed, and client timeouts or disconnects leave the outcome unknown.
+Once applied, `ctl set` and `ctl show` wait up to 350 ms each for widget input routing to settle, then acknowledge `ok` while routing keeps converging on sleeping or unconfigured outputs.
+`ctl events` requires a confirmed Wayland sync barrier before emitting `ready`, failing with an error and freeing the listener slot if that barrier misses its 350 ms deadline.
+Once that barrier confirms, `ctl events` acknowledges `ready` on settle or at its 350 ms deadline while keeping the sole listener active.
+
 ## Desktop integration
 
 Keep ordinary visuals on `bottom` (level 1) hidden on lock, during sharing or when the active power profile disables visuals.

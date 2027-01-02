@@ -136,6 +136,7 @@ priv struct Peer {
     fd: i32 = -1
     id: u64 = 0
     expires: u64 = 0
+    applied: bool = false
 }
 
 pub linear struct Server {
@@ -191,7 +192,17 @@ pub fn Server.deadline(s: Server) -> Option<u64> {
     for p in s.peers {
         if p.fd >= 0 { first = std.num.min(first, p.expires) }
     }
+    if s.stream.fd >= 0 && s.stream.id != 0 {
+        first = std.num.min(first, s.stream.expires)
+    }
     if first == std.u64.MAX { .None } else { .Some(first) }
+}
+
+pub fn Server.busy(s: Server) -> bool {
+    for p in s.peers {
+        if p.fd >= 0 { return true }
+    }
+    false
 }
 
 pub fn Server.close(move s: Server) needs { Unix } {
@@ -211,7 +222,32 @@ pub fn Server.close(move s: Server) needs { Unix } {
 
 pub fn Server.listening(s: Server, name: str) -> bool { s.stream.fd >= 0 && s.widget == name }
 
-pub fn Server.starting(s: Server) -> bool { s.stream.id != 0 }
+pub fn Server.has_listener(s: Server) -> bool { s.stream.fd >= 0 }
+
+pub fn Server.starting(s: Server) -> bool { s.stream.fd >= 0 && s.stream.id != 0 }
+
+pub fn Server.pending(s: Server, id: u64) -> bool {
+    if id == 0 { return false }
+    if s.stream.fd >= 0 && s.stream.id == id { return true }
+    for p in s.peers {
+        if p.fd >= 0 && p.id == id { return true }
+    }
+    false
+}
+
+pub fn Server.mark_applied(mut s: Server, id: u64) {
+    if id == 0 { return }
+    if s.stream.fd >= 0 && s.stream.id == id {
+        s.stream.applied = true
+        return
+    }
+    for p in mut s.peers {
+        if p.fd >= 0 && p.id == id {
+            p.applied = true
+            return
+        }
+    }
+}
 
 pub fn Server.unsubscribe(mut s: Server) needs { Unix } {
     if s.stream.fd >= 0 { std.os.close_quiet(std.os.from_raw(s.stream.fd)) }
@@ -274,7 +310,7 @@ pub fn Server.list(mut s: Server, id: u64, names: str) needs { Unix } {
 
 pub fn Server.reply(mut s: Server, id: u64, error: str) needs { Unix } {
     if id == 0 { return }
-    if s.stream.id == id {
+    if s.stream.fd >= 0 && s.stream.id == id {
         if !error.is_empty() {
             finish(std.os.from_raw(s.stream.fd), error)
             s.stream = Peer {}
@@ -282,6 +318,7 @@ pub fn Server.reply(mut s: Server, id: u64, error: str) needs { Unix } {
             return
         }
         s.stream.id = 0
+        s.stream.applied = false
         s.emit("ok")
         return
     }
@@ -358,8 +395,17 @@ priv fn receive(fd: std.os.Fd) -> str needs { std.os.Libc } fails { Error } {
 pub fn Server.next(mut s: Server, now_ns: u64) -> Option<Request> needs { Unix } fails { Error } {
     for p in mut s.peers {
         if p.fd >= 0 && p.expires <= now_ns {
-            finish(std.os.from_raw(p.fd), "control request timed out")
+            finish(std.os.from_raw(p.fd), if p.applied { "" } else { "control request timed out" })
             p = Peer {}
+        }
+    }
+    if s.stream.fd >= 0 && s.stream.id != 0 && s.stream.expires <= now_ns {
+        if s.stream.applied {
+            s.reply(s.stream.id, "")
+        } else {
+            finish(std.os.from_raw(s.stream.fd), "control request timed out")
+            s.stream = Peer {}
+            s.widget = ""
         }
     }
     let events = std.os.EpollEvents { words: [0; 256] }
@@ -444,4 +490,69 @@ pub fn ctl(args: [str]) needs { Unix, std.sys.Env, std.sys.Stdio } fails { Error
     }
     if reply.starts_with("error ") { fail Error { message: reply[6..reply.len()].clone() } }
     fail Error { message: "unexpected otorama control reply" }
+}
+
+priv extern service Pair {
+    fn pair(domain: i32, kind: i32, protocol: i32, @ptr mut ends: [i32]) -> i32 = "socketpair"
+}
+
+priv fn seqpair() -> (std.os.Fd, std.os.Fd) needs { Pair, std.os.Libc } {
+    let ends: [i32; 2] = [-1, -1]
+    assert Pair.pair(std.os.AF_UNIX, SEQPACKET | SOCKET_FLAGS, 0, mut ends) == 0
+    (std.os.from_raw(ends[0]), std.os.from_raw(ends[1]))
+}
+
+test "starting stream expires while active stream and applied peer survive" {
+    provide { Unix, Pair } {
+        let ep = std.os.EpollSys.epoll_create1(std.os.EPOLL_CLOEXEC) catch { _ => { assert false; return } }
+        let (l0, l1) = seqpair()
+        defer std.os.close_quiet(move l1)
+        let (k0, k1) = seqpair()
+        defer std.os.close_quiet(move k1)
+        let s = Server { path: "", inode: 0, lock: move k0, listener: move l0, ep }
+        defer Server.close(move s)
+
+        let (p0, c0) = seqpair()
+        defer std.os.close_quiet(move c0)
+        s.peers[0] = Peer { fd: std.os.into_raw(move p0), id: 1, expires: 100 }
+        let (p1, c1) = seqpair()
+        defer std.os.close_quiet(move c1)
+        s.peers[1] = Peer { fd: std.os.into_raw(move p1), id: 2, expires: 200 }
+        s.mark_applied(2)
+        let (s0, cs0) = seqpair()
+        defer std.os.close_quiet(move cs0)
+        s.stream = Peer { fd: std.os.into_raw(move s0), id: 3, expires: 150 }
+        s.widget = "speaker"
+
+        assert s.busy()
+        assert s.deadline() == .Some(100)
+        assert (try s.next(100)).is_ok()
+        assert (try receive(c0)) is .Ok(m) && m == "error control request timed out"
+        assert s.deadline() == .Some(150)
+        assert s.starting() && s.has_listener()
+
+        assert (try s.next(150)).is_ok()
+        assert (try receive(cs0)) is .Ok(m) && m == "error control request timed out"
+        assert !s.starting() && !s.has_listener()
+        assert s.deadline() == .Some(200)
+
+        assert (try s.next(200)).is_ok()
+        assert (try receive(c1)) is .Ok(m) && m == "ok"
+        assert !s.busy()
+        assert s.deadline().is_none()
+
+        let (s1, cs1) = seqpair()
+        defer std.os.close_quiet(move cs1)
+        s.stream = Peer { fd: std.os.into_raw(move s1), id: 4, expires: 300 }
+        s.widget = "speaker"
+        assert !s.busy()
+        assert s.deadline() == .Some(300)
+        s.reply(4, "")
+        assert (try receive(cs1)) is .Ok(m) && m == "ok"
+        assert !s.starting() && s.has_listener()
+        assert !s.busy()
+        assert s.deadline().is_none()
+        assert (try s.next(std.u64.MAX)).is_ok()
+        assert s.has_listener()
+    }
 }

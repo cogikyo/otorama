@@ -254,17 +254,68 @@ priv fn drain_pointer(mut h: Host, now: u64) needs { Wl, std.Unsafe } {
     }
 }
 
-priv fn deliver(mut h: Host, ptr: std.ffi.MutPtr<Seat>) needs { std.Unsafe, otorama.control.Unix } {
+@derive(Copy)
+priv struct RouteWait {
+    id: u64
+    applied: bool
+    handoff: u64
+    until: u64
+}
+
+priv struct Handoff {
+    seq: u64
+    fence: Fence
+}
+
+priv struct RouteSync {
+    fence: Fence
+    waits: Vec<RouteWait>
+}
+
+priv fn clear_intents(d: Display) needs { std.Unsafe } {
+    if d.globals.read().input is .Some(ptr) {
+        ptr.write(Seat { count: 0, ..ptr.read() })
+    }
+}
+
+priv fn arm_handoff(mut h: Host) needs { Wl, std.Unsafe } fails { DisplayError } {
+    for pane in mut h.panes {
+        if pane.target.widget && pane.layer.interactive {
+            set_input(h.display, mut pane.layer, false)?
+            pane.refresh = true
+        }
+    }
+    clear_intents(h.display)
+    h.handoff_seq += 1
+    h.handoffs.push(Handoff { seq: h.handoff_seq, fence: sync(h.display)? })
+}
+
+priv fn reply_watch(mut h: Host, id: u64, error: str) needs { Wl, std.Unsafe, otorama.control.Unix } fails { DisplayError } {
+    let was_listening = h.server.has_listener()
+    h.server.reply(id, error)
+    if was_listening && !h.server.has_listener() { arm_handoff(mut h)? }
+}
+
+priv fn deliver(mut h: Host, ptr: std.ffi.MutPtr<Seat>) needs { Wl, std.Unsafe, otorama.control.Unix } fails { DisplayError } {
     let s = ptr.read()
-    if s.count == 0 || h.server.starting() { return }
+    if s.count == 0 { return }
+    if !interactive(h) {
+        ptr.write(Seat { count: 0, ..s })
+        return
+    }
+    if h.server.starting() { return }
     ptr.write(Seat { count: 0, ..s })
-    if !interactive(h) { return }
     for i in 0..s.count.to_u64() {
         let event = s.queue.read_at(i)
         for pane in h.panes {
             if !pane.target.widget || !pane.layer.interactive || pane.layer.surface != event.surface || pane.layer.events.read().closed { continue }
             if !inside(event.x, event.y, pane.layer.placement.logical_width) { continue }
+            let was_listening = h.server.has_listener()
             h.server.emit(match event.action { .Click => "click", .Up => "up", .Down => "down" })
+            if was_listening && !h.server.has_listener() {
+                arm_handoff(mut h)?
+                return
+            }
         }
     }
 }
@@ -294,8 +345,8 @@ priv fn route(mut h: Host, now: u64) -> u64 needs { Wl, std.Unsafe, otorama.cont
     seat(mut h.display, !h.hidden && (h.scene.widget.is_some() || h.inputs & 64 != 0))?
     let input = h.display.globals.read().input
     let active = interactive(h)
-    let ready = active && h.handoff.is_none() && input is .Some(ptr) && ptr.read().pointer != 0
-    let pending = active && (h.handoff.is_some() || (input is .Some(ptr) && ptr.read().capable.is_none()))
+    let ready = active && h.handoffs.is_empty() && input is .Some(ptr) && ptr.read().pointer != 0
+    let pending = !h.handoffs.is_empty() || (active && input is .Some(ptr) && ptr.read().capable.is_none())
     let missing = false
     let next = std.u64.MAX
     for pane in mut h.panes {
@@ -304,8 +355,10 @@ priv fn route(mut h: Host, now: u64) -> u64 needs { Wl, std.Unsafe, otorama.cont
             missing = true
             continue
         }
-        if pane.layer.interactive != ready {
-            set_input(h.display, mut pane.layer, ready)?
+        let changed = pane.layer.interactive != ready
+        if changed { set_input(h.display, mut pane.layer, ready)? }
+        if changed || pane.refresh {
+            pane.refresh = false
             if pane.rebase.take() is .Some(old) { close_layer(move old.layer) }
             let i = h.display.screens.find_index({ screen => screen.id == pane.target.output }) ?? fail DisplayError { reason: "lost widget output" }
             let pixel = Placement {
@@ -336,18 +389,47 @@ priv fn route(mut h: Host, now: u64) -> u64 needs { Wl, std.Unsafe, otorama.cont
             pane.rebase = .Some(Refresh { layer: move layer, until })
         }
     }
-    if h.routing.is_empty() { return next }
-    if ready && missing && (now < h.route_by || !h.panes.any({ p => p.target.widget && p.layer.interactive })) { pending = true }
-    if pending || next != std.u64.MAX {
-        if now < h.route_by { return std.num.min(next, h.route_by) }
-        for id in h.routing { h.server.reply(id, "widget input not ready") }
-        h.routing.clear()
-        return 0
+    let refreshing = next != std.u64.MAX
+    if h.routed.take() is .Some(rs) {
+        let kept: Vec<RouteWait> = []
+        let expired: Vec<u64> = []
+        for w in rs.waits {
+            if !h.server.pending(w.id) { continue }
+            if now >= w.until { expired.push(w.id) }
+            else { kept.push(w) }
+        }
+        if kept.is_empty() {
+            close_fence(move rs.fence)
+        } else {
+            h.routed = .Some(RouteSync { fence: move rs.fence, waits: move kept })
+        }
+        for id in expired { reply_watch(mut h, id, "")? }
     }
-    if h.routed.is_none() {
-        let fence = sync(h.display)?
-        fence.replies = std.mem.take(mut h.routing)
-        h.routed = .Some(move fence)
+    if !h.routing.is_empty() {
+        let busy = pending || refreshing || (ready && missing)
+        let kept: Vec<RouteWait> = []
+        let settled_ok: Vec<u64> = []
+        let settled_err: Vec<u64> = []
+        for w in h.routing {
+            if !h.server.pending(w.id) { continue }
+            if now >= w.until {
+                if w.applied || w.handoff <= h.handoff_done { settled_ok.push(w.id) }
+                else { settled_err.push(w.id) }
+            } else {
+                kept.push(w)
+            }
+        }
+        h.routing = move kept
+        for id in settled_ok { reply_watch(mut h, id, "")? }
+        for id in settled_err { reply_watch(mut h, id, "widget input not ready")? }
+        if !busy && h.handoffs.is_empty() && !h.routing.is_empty() && h.routed.is_none() {
+            let fence = sync(h.display)?
+            h.routed = .Some(RouteSync { fence: move fence, waits: std.mem.take(mut h.routing) })
+        }
+    }
+    for w in h.routing { next = std.num.min(next, w.until) }
+    if h.routed is .Some(rs) {
+        for w in rs.waits { next = std.num.min(next, w.until) }
     }
     next
 }
