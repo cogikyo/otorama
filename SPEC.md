@@ -48,7 +48,9 @@ Retarget from the current colors and count elapsed time at rest without extendin
 
 ## Desktop
 
-Use a full-screen `bottom` layer with namespace `otorama`, exclusive zone −1, no keyboard interaction and an empty, non-null input region by default.
+Use a full-screen `bottom` layer (level 1) with namespace `otorama`, exclusive zone −1, no keyboard interaction and an empty, non-null input region by default.
+With `--wallpaper --config PATH`, require an explicit trusted scene file, fail if that file is missing, fix wallpaper mode at launch, and place the full-screen surface on the `background` layer (level 0) with namespace `otorama-wallpaper`.
+Keep widgets on the `top` layer (level 2) with namespace `otorama` in both modes.
 When a background look reads `uPointer` or `uPointerInfo`, opt into background pointer input with a null input region, bind `wl_seat`, and set the default cursor shape on enter through `wp_cursor_shape_manager_v1` when available.
 Wait for `configure` before the first buffer.
 Respect each screen's scale, rotation, refresh and hotplug events.
@@ -77,6 +79,7 @@ Discard a failed candidate and report its source location.
 Reject an invalid initial scene.
 
 Serve [controls](README.md#switch-looks) on a private, same-user Unix socket.
+In wallpaper mode, refuse `ctl look NAME` without changing the scene and keep the other controls and file reloads working.
 **`ctl hide` must remove every layer before acknowledging success.**
 Confirm with a Wayland sync callback after destruction, independently of shader work and window queries.
 While hidden, hotplug, edits and pending switches must not remap anything.
@@ -84,9 +87,11 @@ Hide succeeds on verified absence; an unresponsive host must fail within 500 ms.
 
 ## Desktop integration
 
-Keep the desktop hidden on lock, during sharing or when the active power profile disables visuals.
-Quickshell's lock check rejects layers at levels 1–3 on the focused screen, including `bottom`.
-Wait for hide before the check and keep the separate lock visualizer independent.
+Keep ordinary visuals on `bottom` (level 1) hidden on lock, during sharing or when the active power profile disables visuals.
+Quickshell's lock check rejects layers at levels 1–3 on the focused screen, including `bottom` (level 1) and any mapped widget on `top` (level 2).
+A `--wallpaper --config PATH` scene without a mapped widget uses only `background` (level 0, namespace `otorama-wallpaper`), so it can stay visible on a clear lock while ordinary visuals stay hidden separately.
+Wait for hide before the lock check whenever a level 1–3 layer is mapped, and keep any separate lock visualizer independent.
+Only one host runs per `$XDG_RUNTIME_DIR`, so stop the wallpaper host before starting a normal host to try other looks.
 
 Use private headless compositors and audio sinks for comparisons, including responsiveness under load, click-through, timing, resource use and idle.
 Get approval before testing on the real desktop or changing its configuration.

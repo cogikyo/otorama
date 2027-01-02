@@ -312,7 +312,7 @@ priv fn route(mut h: Host, now: u64) -> u64 needs { Wl, std.Unsafe, otorama.cont
                 logical_width: 1, logical_height: 1, inset: pane.layer.placement.inset
                 buffer_width: 1, buffer_height: 1, buffer_scale: 1
             }
-            let layer = open_layer(h.display, h.display.screens[i].proxy, pixel, false)?
+            let layer = open_layer(h.display, h.display.screens[i].proxy, pixel, false, false)?
             pane.rebase = .Some(Refresh { layer: move layer, until: now + 150_000_000 })
         }
         let .Some(refresh) = pane.rebase.take() else { continue }

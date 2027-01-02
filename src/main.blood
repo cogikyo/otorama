@@ -1,10 +1,39 @@
 namespace otorama
 
-priv const USAGE: str = "usage: otorama [--config PATH] [--hidden] [--silent]\n       ${otorama.control.USAGE}"
+priv const USAGE: str = "usage: otorama [--config PATH] [--hidden] [--silent]\n       otorama --wallpaper --config PATH [--hidden] [--silent]\n       ${otorama.control.USAGE}"
 priv const M_ARENA_MAX: i32 = -8
 
 priv extern service Glibc {
     fn mallopt(param: i32, value: i32) -> i32 = "mallopt"
+}
+
+priv struct Options {
+    path: Option<str> = .None
+    hidden: bool = false
+    silent: bool = false
+    wallpaper: bool = false
+}
+
+priv fn options(args: [str]) -> Options fails { DisplayError } {
+    let out = Options {}
+    let i: u64 = 0
+    while i < args.len() {
+        if args[i] == "--config" && out.path.is_none() && i + 1 < args.len() && !args[i + 1].is_empty() {
+            i += 1
+            out.path = .Some(args[i].clone())
+        } else if args[i] == "--hidden" && !out.hidden {
+            out.hidden = true
+        } else if args[i] == "--silent" && !out.silent {
+            out.silent = true
+        } else if args[i] == "--wallpaper" && !out.wallpaper {
+            out.wallpaper = true
+        } else {
+            fail DisplayError { reason: USAGE }
+        }
+        i += 1
+    }
+    if out.wallpaper && out.path.is_none() { fail DisplayError { reason: USAGE } }
+    out
 }
 
 priv fn config_path() -> str needs { std.sys.Env } fails { DisplayError } {
@@ -26,28 +55,25 @@ priv fn cli(args: [str]) needs { Platform, std.sys.Env, std.tasks.Tasks } fails 
         std.sys.Stdio.write_out("$USAGE\n")?
         return
     }
-    let hidden = false
-    let silent = false
-    let path: Option<str> = .None
-    let i: u64 = 0
-    while i < args.len() {
-        if args[i] == "--config" && path.is_none() && i + 1 < args.len() && !args[i + 1].is_empty() {
-            i += 1
-            path = .Some(args[i].clone())
-        } else if args[i] == "--hidden" && !hidden {
-            hidden = true
-        } else if args[i] == "--silent" && !silent {
-            silent = true
-        } else {
-            fail DisplayError { reason: USAGE }
-        }
-        i += 1
-    }
+    let opt = options(args)?
     let exe = std.sys.Fs.read_link("/proc/self/exe")?
     let dir = std.path.parent(exe) ?? "."
     let data = if std.sys.Fs.exists("$dir/examples/lab.glsl")? { "$dir/examples" } else { "$dir/../share/otorama" }
-    let library = otorama.config.Library { optional: path.is_none(), scene: path ?? config_path()?, data }
-    run(library, hidden, silent)?
+    let library = otorama.config.Library { optional: opt.path.is_none(), scene: opt.path ?? config_path()?, data }
+    run(library, opt.hidden, opt.silent, opt.wallpaper)?
+}
+
+test "wallpaper requires explicit config path" {
+    assert (try options(["--wallpaper"])).is_err()
+    assert (try options(["--wallpaper", "--hidden"])).is_err()
+    assert (try options(["--wallpaper", "--config", ""])).is_err()
+    assert (try options(["--wallpaper", "--config", "scene.toml", "--wallpaper"])).is_err()
+    let a = try options(["--wallpaper", "--config", "scene.toml"])
+    assert a is .Ok(o) && o.wallpaper && o.path == .Some("scene.toml") && !o.hidden && !o.silent
+    let b = try options(["--config", "scene.toml", "--wallpaper", "--silent"])
+    assert b is .Ok(o) && o.wallpaper && o.path == .Some("scene.toml") && o.silent
+    let c = try options([])
+    assert c is .Ok(o) && !o.wallpaper && o.path.is_none()
 }
 
 pub fn main() -> u8 {

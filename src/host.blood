@@ -71,6 +71,7 @@ priv struct Host {
     first_frame: u64
     hidden: bool
     silent: bool
+    wallpaper: bool
     unmap: Option<Fence> = .None
     handoff: Option<Fence> = .None
     routing: Vec<u64> = []
@@ -140,7 +141,7 @@ priv fn reconcile(mut h: Host, switch: Option<Switch>) needs { Wl, otorama.rende
                 break old.swap_remove(i) catch { NotFound { .. } => fail DisplayError { reason: "lost layer during layout" } }
             }
         } else {
-            Pane { target: v.target, index, period, layer: open_layer(h.display, screen.proxy, p, bg_interactive)? }
+            Pane { target: v.target, index, period, layer: open_layer(h.display, screen.proxy, p, bg_interactive, h.wallpaper)? }
         }
         pane.index = index
         pane.period = period
@@ -419,7 +420,14 @@ priv fn command(mut h: Host, move request: otorama.control.Request, busy: bool) 
             }
         }
         .Reload => { change(mut h, id, ""); return }
-        .Look(choice) => { change(mut h, id, move choice); return }
+        .Look(choice) => {
+            if h.wallpaper {
+                h.server.reply(id, "cannot switch looks in wallpaper mode; edit the scene or stop wallpaper mode")
+                return
+            }
+            change(mut h, id, move choice)
+            return
+        }
         .Delay { sink, ms } => {
             if busy || h.reload || h.watch.deadline().is_some() {
                 h.server.reply(id, "reload pending; retry delay after reload")
@@ -747,7 +755,7 @@ priv fn reload(mut h: Host, switch: Option<Switch>) needs { Platform, std.tasks.
     }
 }
 
-priv fn startup(library: otorama.config.Library, hidden: bool, silent: bool) -> Host needs { Platform, std.sys.Env } fails { DisplayError, std.sys.IoError, otorama.config.Error, otorama.control.Error, otorama.render.Error } {
+priv fn startup(library: otorama.config.Library, hidden: bool, silent: bool, wallpaper: bool) -> Host needs { Platform, std.sys.Env } fails { DisplayError, std.sys.IoError, otorama.config.Error, otorama.control.Error, otorama.render.Error } {
     let first_frame = if hidden { std.u64.MAX } else { std.sys.Clock.now() + 5_000_000_000 }
     let server = otorama.control.open()?
     errdefer otorama.control.Server.close(move server)
@@ -762,7 +770,7 @@ priv fn startup(library: otorama.config.Library, hidden: bool, silent: bool) -> 
         desk: desktop()
         display: move display, renderer: move renderer, library: library.clone()
         watch: move watch, server: move server, poll: move poll, first_frame
-        hidden, silent, engine: otorama.spectrum.Engine.new(), analysis: otorama.spectrum.Analysis.new()
+        hidden, silent, wallpaper, engine: otorama.spectrum.Engine.new(), analysis: otorama.spectrum.Analysis.new()
     }
 }
 
@@ -783,8 +791,8 @@ priv fn shutdown(move h: Host) needs { Platform } fails { std.sys.IoError } {
     std.sys.Poll.close(mut h.poll)?
 }
 
-priv fn run(library: otorama.config.Library, hidden: bool, silent: bool) needs { Platform, std.sys.Env, std.tasks.Tasks } fails { DisplayError, std.sys.IoError, otorama.config.Error, otorama.control.Error, otorama.render.Error } {
-    let h = startup(library, hidden, silent)?
+priv fn run(library: otorama.config.Library, hidden: bool, silent: bool, wallpaper: bool) needs { Platform, std.sys.Env, std.tasks.Tasks } fails { DisplayError, std.sys.IoError, otorama.config.Error, otorama.control.Error, otorama.render.Error } {
+    let h = startup(library, hidden, silent, wallpaper)?
     defer shutdown(move h)?
     let read = std.sys.Interest.of(.Readable)
     std.sys.Poll.register(mut h.poll, Wl.fd(h.display.handle), WAYLAND, read)?

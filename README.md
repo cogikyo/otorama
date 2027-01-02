@@ -58,6 +58,19 @@ Run `ctl show` to resume before using `ctl look` or `ctl reload`. Both commands 
 Start with `--hidden` if your lock manager decides when to show the desktop.
 Only one host can run per private, user-owned `$XDG_RUNTIME_DIR` (0700).
 
+## Wallpaper mode
+
+Run `./otorama --wallpaper --config PATH` to place a trusted full-screen scene on the Wayland `background` layer (level 0, namespace `otorama-wallpaper`).
+Normal launches use the `bottom` layer (level 1, namespace `otorama`).
+`--wallpaper` requires an explicit `--config PATH`, fails if that file is missing instead of falling back to Corona, and fixes the mode until the host exits.
+
+Because the scene sits on level 0, a lock screen that allows `background` and rejects levels 1–3 can keep showing it while ordinary visuals on level 1 stay hidden separately.
+A mapped `[widget]` still uses level 2 (`top`, namespace `otorama`), so a scene with a widget still requires hiding before that lock check.
+
+Pointer opt-in, `ctl set`, `ctl delay`, `ctl reload`, `ctl looks`, `ctl hide`, `ctl show`, `ctl events` and saved file edits keep working.
+`ctl look NAME` fails without changing the scene.
+Only one host can run per `$XDG_RUNTIME_DIR`, so stop the wallpaper host before starting Otorama normally to try other looks.
+
 ## Save a scene
 
 Use `$XDG_CONFIG_HOME/otorama/config.toml` (normally `~/.config/otorama/config.toml`), or run `./otorama --config PATH`.
